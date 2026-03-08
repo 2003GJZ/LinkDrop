@@ -29,6 +29,11 @@
       const networkWidgetRef = ref(null);
       const messagesContainer = ref(null);
       const fileInput = ref(null);
+      const fileSendMode = ref('all');
+      const showFileTargetModal = ref(false);
+      const selectableFileTargets = ref([]);
+      const selectedFileTargetIds = ref([]);
+      const pendingUploadFile = ref(null);
       const showShareModal = ref(false);
       const selectedShareHost = ref('');
       const shareUrl = ref('');
@@ -115,6 +120,14 @@
           }
         ];
       });
+      const selectedFileTargetCount = computed(() => selectedFileTargetIds.value.length);
+      const selectableFileTargetCount = computed(() => selectableFileTargets.value.length);
+      const allFileTargetsSelected = computed(() => (
+        selectableFileTargetCount.value > 0 && selectedFileTargetCount.value === selectableFileTargetCount.value
+      ));
+      const pendingUploadFileName = computed(() => (
+        pendingUploadFile.value ? pendingUploadFile.value.name : ''
+      ));
       const shareHostOptions = computed(() => {
         const options = [];
         const existed = new Set();
@@ -378,11 +391,33 @@
         event.target.value = '';
       }
 
-      async function handleFileUpload(file) {
-        const targetUsers = userStore.users
+      function getAvailableFileTargets() {
+        return userStore.users
           .map(user => unwrapUser(user))
           .filter(user => canSendToUser(user));
-        if (targetUsers.length === 0) {
+      }
+
+      function clearFileTargetSelection() {
+        showFileTargetModal.value = false;
+        selectableFileTargets.value = [];
+        selectedFileTargetIds.value = [];
+        pendingUploadFile.value = null;
+      }
+
+      function cancelFileTargetSelection() {
+        clearFileTargetSelection();
+      }
+
+      function toggleSelectAllFileTargets() {
+        if (allFileTargetsSelected.value) {
+          selectedFileTargetIds.value = [];
+          return;
+        }
+        selectedFileTargetIds.value = selectableFileTargets.value.map(item => item.id);
+      }
+
+      async function sendFileBatch(targetUsers, file) {
+        if (!Array.isArray(targetUsers) || targetUsers.length === 0) {
           chatStore.showToast({ type: 'warning', message: '没有可用的接收用户' });
           return;
         }
@@ -404,6 +439,46 @@
         } else if (sentSuccess < targetUsers.length) {
           chatStore.showToast({ type: 'warning', message: `部分发送成功（${sentSuccess}/${targetUsers.length}）` });
         }
+      }
+
+      async function handleFileUpload(file) {
+        const targetUsers = getAvailableFileTargets();
+        if (targetUsers.length === 0) {
+          chatStore.showToast({ type: 'warning', message: '没有可用的接收用户' });
+          return;
+        }
+        if (fileSendMode.value === 'select' && targetUsers.length > 1) {
+          pendingUploadFile.value = file;
+          selectableFileTargets.value = targetUsers.map(user => ({
+            id: user.id,
+            displayName: user.displayName || user.nickname || user.id,
+            statusText: user.statusText || '已连接'
+          }));
+          selectedFileTargetIds.value = [];
+          showFileTargetModal.value = true;
+          return;
+        }
+        await sendFileBatch(targetUsers, file);
+      }
+
+      async function confirmSelectedFileTargets() {
+        if (!pendingUploadFile.value) {
+          chatStore.showToast({ type: 'warning', message: '未找到待发送文件' });
+          return;
+        }
+        if (selectedFileTargetIds.value.length === 0) {
+          chatStore.showToast({ type: 'warning', message: '请至少选择一个接收用户' });
+          return;
+        }
+        const selectedIdSet = new Set(selectedFileTargetIds.value);
+        const selectedTargets = getAvailableFileTargets().filter(user => selectedIdSet.has(user.id));
+        if (selectedTargets.length === 0) {
+          chatStore.showToast({ type: 'warning', message: '所选用户当前不可发送，请重试' });
+          return;
+        }
+        const file = pendingUploadFile.value;
+        clearFileTargetSelection();
+        await sendFileBatch(selectedTargets, file);
       }
 
       async function sendFileToUser(user, file) {
@@ -879,6 +954,14 @@
         networkWidgetRef,
         messagesContainer,
         fileInput,
+        fileSendMode,
+        showFileTargetModal,
+        selectableFileTargets,
+        selectedFileTargetIds,
+        selectedFileTargetCount,
+        selectableFileTargetCount,
+        allFileTargetsSelected,
+        pendingUploadFileName,
         activeFileTransfer,
         currentMode,
         connectionStatus,
@@ -911,6 +994,9 @@
         sendMessage,
         selectFile,
         handleFileSelect,
+        cancelFileTargetSelection,
+        toggleSelectAllFileTargets,
+        confirmSelectedFileTargets,
         saveNickname,
         submitPassword,
         saveAdvancedOptions,

@@ -632,6 +632,40 @@ body {
   gap: 0.5rem;
 }
 
+.file-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-primary);
+}
+
+.file-mode-switch-right {
+  margin-left: auto;
+}
+
+.file-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  line-height: 1;
+  padding: 0.38rem 0.62rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.file-mode-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+.file-mode-btn.active {
+  background: var(--primary-color);
+  color: #fff;
+}
+
 .toolbar-btn {
   padding: 0.5rem;
   background: transparent;
@@ -1009,6 +1043,74 @@ body {
   padding: 1rem 1.5rem;
   background: var(--bg-secondary);
   border-top: 1px solid var(--border-color);
+}
+
+.file-target-file {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  padding: 0.5rem 0.625rem;
+  font-size: 0.8125rem;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-target-actions {
+  margin-top: 0.25rem;
+  margin-bottom: 0.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.file-target-count {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.file-target-list {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+}
+
+.file-target-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.file-target-item:last-child {
+  border-bottom: none;
+}
+
+.file-target-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.file-target-name {
+  font-size: 0.875rem;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-target-status {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--text-muted);
 }
 
 /* ==================== Toast 通知 ==================== */
