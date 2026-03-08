@@ -580,6 +580,10 @@ body {
   border-color: rgba(255, 138, 128, 0.6);
 }
 
+.file-transfer-progress.cancelled {
+  border-color: rgba(255, 184, 77, 0.65);
+}
+
 .file-transfer-head {
   display: flex;
   justify-content: space-between;
@@ -601,6 +605,27 @@ body {
 .file-transfer-target {
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+.file-transfer-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.file-transfer-cancel {
+  border: 1px solid rgba(255, 138, 128, 0.5);
+  background: rgba(255, 138, 128, 0.1);
+  color: #d94848;
+  border-radius: 999px;
+  padding: 0.1rem 0.5rem;
+  font-size: 0.7rem;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.file-transfer-cancel:hover {
+  background: rgba(255, 138, 128, 0.18);
 }
 
 .file-transfer-bar {

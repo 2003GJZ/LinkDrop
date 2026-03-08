@@ -9,8 +9,10 @@
   <script src="https://unpkg.com/vue-demi@latest/lib/index.iife.js"></script>
   <script src="https://unpkg.com/pinia@2/dist/pinia.iife.js"></script>
   <script src="./vendor/qrcode.min.js?v=35"></script>
-  <script src="./xchatuser.js?v=35"></script>
-  <link rel="stylesheet" href="./style-light.css?v=35">
+  <script src="./app/transfer-protocol.js?v=36"></script>
+  <script src="./app/transfer-adaptive.js?v=38"></script>
+  <script src="./xchatuser.js?v=41"></script>
+  <link rel="stylesheet" href="./style-light.css?v=36">
 </head>
 <body>
   <div id="app">
@@ -165,13 +167,21 @@
           <div v-if="activeFileTransfer" :class="['file-transfer-progress', activeFileTransfer.status]">
             <div class="file-transfer-head">
               <span class="file-transfer-name">发送 {{ activeFileTransfer.fileName }}</span>
-              <span class="file-transfer-target">到 {{ activeFileTransfer.targetName }}</span>
+              <div class="file-transfer-head-right">
+                <span class="file-transfer-target">到 {{ activeFileTransfer.targetName }}</span>
+                <button
+                  v-if="activeFileTransfer.status === 'sending' && activeFileTransfer.cancellable"
+                  class="file-transfer-cancel"
+                  @click="cancelActiveTransfer"
+                >取消</button>
+              </div>
             </div>
             <div class="file-transfer-bar">
               <div class="file-transfer-fill" :style="{ width: `${activeFileTransfer.progress}%` }"></div>
             </div>
             <div class="file-transfer-meta">
               <span>{{ activeFileTransfer.sentText }} / {{ activeFileTransfer.totalText }}</span>
+              <span>{{ activeFileTransfer.speedText }}</span>
               <span>{{ activeFileTransfer.progress }}%</span>
             </div>
           </div>
@@ -393,7 +403,7 @@
   <script src="./app/core.js?v=35"></script>
   <script src="./app/peer-state.js?v=35"></script>
   <script src="./app/network-health.js?v=35"></script>
-  <script src="./app/stores.js?v=35"></script>
-  <script src="./app/main.js?v=35"></script>
+  <script src="./app/stores.js?v=36"></script>
+  <script src="./app/main.js?v=37"></script>
 </body>
 </html>

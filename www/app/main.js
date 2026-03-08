@@ -41,6 +41,7 @@
       const shareQrDataUrl = ref('');
       const shareQrLoading = ref(false);
       const activeFileTransfer = ref(null);
+      const transferControl = ref(null);
       let userStateTimer = null;
       let speedTimer = null;
       let outsideClickHandler = null;
@@ -324,8 +325,13 @@
         if (!target || target.isMe) {
           return false;
         }
+        if (typeof target.isConnected === 'function') {
+          return target.isConnected();
+        }
         const pcState = target.getConnectionState ? target.getConnectionState() : target.connectionState;
-        const channelState = target.chatChannel ? target.chatChannel.readyState : '';
+        const channelState = (target.controlChannel && target.controlChannel.readyState)
+          || (target.chatChannel && target.chatChannel.readyState)
+          || '';
         if (peerState.canSendData) {
           return peerState.canSendData({
             isMe: target.isMe,
@@ -436,9 +442,14 @@
         }
         let sentSuccess = 0;
         let localPreviewAdded = false;
+        let cancelledByUser = false;
         for (const user of targetUsers) {
-          const ok = await sendFileToUser(user, file);
-          if (ok) {
+          const result = await sendFileToUser(user, file);
+          if (result === 'cancelled') {
+            cancelledByUser = true;
+            break;
+          }
+          if (result === 'success') {
             sentSuccess += 1;
             if (!localPreviewAdded) {
               const localUrl = URL.createObjectURL(file);
@@ -447,11 +458,52 @@
             }
           }
         }
+        if (cancelledByUser) {
+          return;
+        }
         if (sentSuccess === 0) {
           chatStore.showToast({ type: 'error', message: '文件发送失败' });
         } else if (sentSuccess < targetUsers.length) {
           chatStore.showToast({ type: 'warning', message: `部分发送成功（${sentSuccess}/${targetUsers.length}）` });
         }
+      }
+
+      function isCancelError(error) {
+        if (!error || !error.message) {
+          return false;
+        }
+        const msg = String(error.message).toLowerCase();
+        return msg.includes('cancel') || msg.includes('取消');
+      }
+
+      function cancelActiveTransfer() {
+        const current = activeFileTransfer.value;
+        const control = transferControl.value;
+        if (!current || current.status !== 'sending' || !control) {
+          return;
+        }
+
+        control.cancelled = true;
+        if (control.target && typeof control.target.cancelTransfer === 'function') {
+          try {
+            control.target.cancelTransfer();
+          } catch (error) {
+            console.warn('cancel transfer failed:', error);
+          }
+        }
+
+        activeFileTransfer.value = {
+          ...current,
+          status: 'cancelled',
+          speedText: '已取消',
+          cancellable: false
+        };
+        chatStore.showToast({ type: 'warning', message: `已取消发送给 ${current.targetName}` });
+        setTimeout(() => {
+          if (activeFileTransfer.value && activeFileTransfer.value.status === 'cancelled') {
+            activeFileTransfer.value = null;
+          }
+        }, 1200);
       }
 
       async function handleFileUpload(file) {
@@ -498,17 +550,35 @@
         const target = unwrapUser(user);
         const displayName = target.nickname || target.id;
         const totalBytes = file.size || 0;
+        const transferStartAt = Date.now();
+        let lastSampleAt = transferStartAt;
+        let lastSampleSent = 0;
+        let smoothBps = 0;
+        transferControl.value = { target, cancelled: false };
         activeFileTransfer.value = {
           fileName: file.name,
           targetName: displayName,
           progress: 0,
           sentText: formatBytes(0),
           totalText: formatBytes(totalBytes),
+          speedText: formatSpeed(0),
+          cancellable: true,
           status: 'sending'
         };
         try {
           const fileInfo = { name: file.name, size: file.size };
           await target.sendFile(fileInfo, file, (sent, total) => {
+            if (!activeFileTransfer.value || transferControl.value?.cancelled) {
+              return;
+            }
+            const now = Date.now();
+            const elapsed = Math.max(1, now - lastSampleAt);
+            const sentDelta = Math.max(0, sent - lastSampleSent);
+            const instantBps = (sentDelta * 1000) / elapsed;
+            smoothBps = smoothBps <= 0 ? instantBps : (smoothBps * 0.7 + instantBps * 0.3);
+            lastSampleAt = now;
+            lastSampleSent = sent;
+
             const safeTotal = total || totalBytes || 1;
             const percent = Math.max(0, Math.min(100, Math.round((sent / safeTotal) * 100)));
             activeFileTransfer.value = {
@@ -517,15 +587,23 @@
               progress: percent,
               sentText: formatBytes(sent),
               totalText: formatBytes(total || totalBytes),
+              speedText: formatSpeed(smoothBps),
+              cancellable: true,
               status: 'sending'
             };
           });
+          if (transferControl.value?.cancelled) {
+            transferControl.value = null;
+            return 'cancelled';
+          }
           activeFileTransfer.value = {
             fileName: file.name,
             targetName: displayName,
             progress: 100,
             sentText: formatBytes(totalBytes),
             totalText: formatBytes(totalBytes),
+            speedText: formatSpeed(smoothBps),
+            cancellable: false,
             status: 'success'
           };
           chatStore.showToast({ type: 'success', message: `文件已发送给 ${displayName}` });
@@ -534,8 +612,31 @@
               activeFileTransfer.value = null;
             }
           }, 1200);
-          return true;
+          transferControl.value = null;
+          return 'success';
         } catch (error) {
+          const cancelled = transferControl.value?.cancelled || isCancelError(error);
+          transferControl.value = null;
+          if (cancelled) {
+            if (!activeFileTransfer.value || activeFileTransfer.value.status !== 'cancelled') {
+              activeFileTransfer.value = {
+                fileName: file.name,
+                targetName: displayName,
+                progress: 0,
+                sentText: formatBytes(0),
+                totalText: formatBytes(totalBytes),
+                speedText: '已取消',
+                cancellable: false,
+                status: 'cancelled'
+              };
+            }
+            setTimeout(() => {
+              if (activeFileTransfer.value && activeFileTransfer.value.targetName === displayName) {
+                activeFileTransfer.value = null;
+              }
+            }, 1200);
+            return 'cancelled';
+          }
           const reason = error && error.message ? error.message : '未知错误';
           activeFileTransfer.value = {
             fileName: file.name,
@@ -543,6 +644,8 @@
             progress: 0,
             sentText: formatBytes(0),
             totalText: formatBytes(totalBytes),
+            speedText: formatSpeed(0),
+            cancellable: false,
             status: 'failed'
           };
           chatStore.showToast({ type: 'error', message: `发送给 ${displayName} 失败：${reason}` });
@@ -551,7 +654,7 @@
               activeFileTransfer.value = null;
             }
           }, 2000);
-          return false;
+          return 'failed';
         }
       }
 
@@ -665,6 +768,20 @@
           return `${(value / 1024).toFixed(2)}KB`;
         }
         return `${value.toFixed(0)}B`;
+      }
+
+      function formatSpeed(bytesPerSecond) {
+        const speed = Math.max(0, Number(bytesPerSecond) || 0);
+        if (speed >= 1024 * 1024 * 1024) {
+          return `${(speed / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+        }
+        if (speed >= 1024 * 1024) {
+          return `${(speed / (1024 * 1024)).toFixed(2)} MB/s`;
+        }
+        if (speed >= 1024) {
+          return `${(speed / 1024).toFixed(2)} KB/s`;
+        }
+        return `${speed.toFixed(0)} B/s`;
       }
 
       async function manualSpeedTest() {
@@ -1023,6 +1140,7 @@
         cancelFileTargetSelection,
         toggleSelectAllFileTargets,
         confirmSelectedFileTargets,
+        cancelActiveTransfer,
         saveNickname,
         submitPassword,
         saveAdvancedOptions,
