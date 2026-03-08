@@ -878,7 +878,9 @@
       updateUserConnectionState(user) {
         user.displayName = user.isMe ? '我' : (user.nickname || user.id);
         const pcState = user.getConnectionState ? (user.getConnectionState() || 'disconnected') : 'disconnected';
-        const channelState = user.chatChannel ? user.chatChannel.readyState : '';
+        const channelState = (user.controlChannel && user.controlChannel.readyState)
+          || (user.chatChannel && user.chatChannel.readyState)
+          || '';
         const next = peerState.resolvePeerStatus
           ? peerState.resolvePeerStatus({ isMe: user.isMe, pcState, channelState })
           : {

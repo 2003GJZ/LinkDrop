@@ -29,12 +29,19 @@
       const networkWidgetRef = ref(null);
       const messagesContainer = ref(null);
       const fileInput = ref(null);
+      const fileSendMode = ref('all');
+      const showFileTargetModal = ref(false);
+      const selectableFileTargets = ref([]);
+      const selectedFileTargetIds = ref([]);
+      const pendingUploadFile = ref(null);
       const showShareModal = ref(false);
+      const showConnectionHintModal = ref(false);
       const selectedShareHost = ref('');
       const shareUrl = ref('');
       const shareQrDataUrl = ref('');
       const shareQrLoading = ref(false);
       const activeFileTransfer = ref(null);
+      const transferControl = ref(null);
       let userStateTimer = null;
       let speedTimer = null;
       let outsideClickHandler = null;
@@ -114,6 +121,26 @@
             detail: getNetworkHealthDetail('relayAvailable', health.relayAvailable, mode, peers)
           }
         ];
+      });
+      const selectedFileTargetCount = computed(() => selectedFileTargetIds.value.length);
+      const selectableFileTargetCount = computed(() => selectableFileTargets.value.length);
+      const allFileTargetsSelected = computed(() => (
+        selectableFileTargetCount.value > 0 && selectedFileTargetCount.value === selectableFileTargetCount.value
+      ));
+      const pendingUploadFileName = computed(() => (
+        pendingUploadFile.value ? pendingUploadFile.value.name : ''
+      ));
+      const isWeChatBrowser = computed(() => /micromessenger/i.test(navigator.userAgent || ''));
+      const isQQBrowser = computed(() => /(mqqbrowser| qq\/)/i.test((navigator.userAgent || '').toLowerCase()));
+      const isEmbeddedMobileBrowser = computed(() => isWeChatBrowser.value || isQQBrowser.value);
+      const embeddedBrowserWarnText = computed(() => {
+        if (isWeChatBrowser.value) {
+          return '⚠️ 当前为微信内置浏览器，传输速度可能较慢，建议右上角“…”选择“在浏览器中打开”。';
+        }
+        if (isQQBrowser.value) {
+          return '⚠️ 当前为 QQ 内置浏览器，可能影响局域网连接与传输速度，建议在系统浏览器打开。';
+        }
+        return '';
       });
       const shareHostOptions = computed(() => {
         const options = [];
@@ -298,8 +325,13 @@
         if (!target || target.isMe) {
           return false;
         }
+        if (typeof target.isConnected === 'function') {
+          return target.isConnected();
+        }
         const pcState = target.getConnectionState ? target.getConnectionState() : target.connectionState;
-        const channelState = target.chatChannel ? target.chatChannel.readyState : '';
+        const channelState = (target.controlChannel && target.controlChannel.readyState)
+          || (target.chatChannel && target.chatChannel.readyState)
+          || '';
         if (peerState.canSendData) {
           return peerState.canSendData({
             isMe: target.isMe,
@@ -378,19 +410,46 @@
         event.target.value = '';
       }
 
-      async function handleFileUpload(file) {
-        const targetUsers = userStore.users
+      function getAvailableFileTargets() {
+        return userStore.users
           .map(user => unwrapUser(user))
           .filter(user => canSendToUser(user));
-        if (targetUsers.length === 0) {
+      }
+
+      function clearFileTargetSelection() {
+        showFileTargetModal.value = false;
+        selectableFileTargets.value = [];
+        selectedFileTargetIds.value = [];
+        pendingUploadFile.value = null;
+      }
+
+      function cancelFileTargetSelection() {
+        clearFileTargetSelection();
+      }
+
+      function toggleSelectAllFileTargets() {
+        if (allFileTargetsSelected.value) {
+          selectedFileTargetIds.value = [];
+          return;
+        }
+        selectedFileTargetIds.value = selectableFileTargets.value.map(item => item.id);
+      }
+
+      async function sendFileBatch(targetUsers, file) {
+        if (!Array.isArray(targetUsers) || targetUsers.length === 0) {
           chatStore.showToast({ type: 'warning', message: '没有可用的接收用户' });
           return;
         }
         let sentSuccess = 0;
         let localPreviewAdded = false;
+        let cancelledByUser = false;
         for (const user of targetUsers) {
-          const ok = await sendFileToUser(user, file);
-          if (ok) {
+          const result = await sendFileToUser(user, file);
+          if (result === 'cancelled') {
+            cancelledByUser = true;
+            break;
+          }
+          if (result === 'success') {
             sentSuccess += 1;
             if (!localPreviewAdded) {
               const localUrl = URL.createObjectURL(file);
@@ -399,6 +458,9 @@
             }
           }
         }
+        if (cancelledByUser) {
+          return;
+        }
         if (sentSuccess === 0) {
           chatStore.showToast({ type: 'error', message: '文件发送失败' });
         } else if (sentSuccess < targetUsers.length) {
@@ -406,21 +468,117 @@
         }
       }
 
+      function isCancelError(error) {
+        if (!error || !error.message) {
+          return false;
+        }
+        const msg = String(error.message).toLowerCase();
+        return msg.includes('cancel') || msg.includes('取消');
+      }
+
+      function cancelActiveTransfer() {
+        const current = activeFileTransfer.value;
+        const control = transferControl.value;
+        if (!current || current.status !== 'sending' || !control) {
+          return;
+        }
+
+        control.cancelled = true;
+        if (control.target && typeof control.target.cancelTransfer === 'function') {
+          try {
+            control.target.cancelTransfer();
+          } catch (error) {
+            console.warn('cancel transfer failed:', error);
+          }
+        }
+
+        activeFileTransfer.value = {
+          ...current,
+          status: 'cancelled',
+          speedText: '已取消',
+          cancellable: false
+        };
+        chatStore.showToast({ type: 'warning', message: `已取消发送给 ${current.targetName}` });
+        setTimeout(() => {
+          if (activeFileTransfer.value && activeFileTransfer.value.status === 'cancelled') {
+            activeFileTransfer.value = null;
+          }
+        }, 1200);
+      }
+
+      async function handleFileUpload(file) {
+        const targetUsers = getAvailableFileTargets();
+        if (targetUsers.length === 0) {
+          chatStore.showToast({ type: 'warning', message: '没有可用的接收用户' });
+          return;
+        }
+        if (fileSendMode.value === 'select' && targetUsers.length > 1) {
+          pendingUploadFile.value = file;
+          selectableFileTargets.value = targetUsers.map(user => ({
+            id: user.id,
+            displayName: user.displayName || user.nickname || user.id,
+            statusText: user.statusText || '已连接'
+          }));
+          selectedFileTargetIds.value = [];
+          showFileTargetModal.value = true;
+          return;
+        }
+        await sendFileBatch(targetUsers, file);
+      }
+
+      async function confirmSelectedFileTargets() {
+        if (!pendingUploadFile.value) {
+          chatStore.showToast({ type: 'warning', message: '未找到待发送文件' });
+          return;
+        }
+        if (selectedFileTargetIds.value.length === 0) {
+          chatStore.showToast({ type: 'warning', message: '请至少选择一个接收用户' });
+          return;
+        }
+        const selectedIdSet = new Set(selectedFileTargetIds.value);
+        const selectedTargets = getAvailableFileTargets().filter(user => selectedIdSet.has(user.id));
+        if (selectedTargets.length === 0) {
+          chatStore.showToast({ type: 'warning', message: '所选用户当前不可发送，请重试' });
+          return;
+        }
+        const file = pendingUploadFile.value;
+        clearFileTargetSelection();
+        await sendFileBatch(selectedTargets, file);
+      }
+
       async function sendFileToUser(user, file) {
         const target = unwrapUser(user);
         const displayName = target.nickname || target.id;
         const totalBytes = file.size || 0;
+        const transferStartAt = Date.now();
+        let lastSampleAt = transferStartAt;
+        let lastSampleSent = 0;
+        let smoothBps = 0;
+        transferControl.value = { target, cancelled: false };
         activeFileTransfer.value = {
           fileName: file.name,
           targetName: displayName,
           progress: 0,
           sentText: formatBytes(0),
           totalText: formatBytes(totalBytes),
+          speedText: formatSpeed(0),
+          cancellable: true,
           status: 'sending'
         };
         try {
           const fileInfo = { name: file.name, size: file.size };
           await target.sendFile(fileInfo, file, (sent, total) => {
+            if (!activeFileTransfer.value || transferControl.value?.cancelled) {
+              return;
+            }
+            const now = Date.now();
+            const elapsed = Math.max(1, now - lastSampleAt);
+            const sentDelta = Math.max(0, sent - lastSampleSent);
+            const instantBps = (sentDelta * 1000) / elapsed;
+            smoothBps = smoothBps <= 0 ? instantBps : (smoothBps * 0.7 + instantBps * 0.3);
+            lastSampleAt = now;
+            lastSampleSent = sent;
+
             const safeTotal = total || totalBytes || 1;
             const percent = Math.max(0, Math.min(100, Math.round((sent / safeTotal) * 100)));
             activeFileTransfer.value = {
@@ -429,15 +587,23 @@
               progress: percent,
               sentText: formatBytes(sent),
               totalText: formatBytes(total || totalBytes),
+              speedText: formatSpeed(smoothBps),
+              cancellable: true,
               status: 'sending'
             };
           });
+          if (transferControl.value?.cancelled) {
+            transferControl.value = null;
+            return 'cancelled';
+          }
           activeFileTransfer.value = {
             fileName: file.name,
             targetName: displayName,
             progress: 100,
             sentText: formatBytes(totalBytes),
             totalText: formatBytes(totalBytes),
+            speedText: formatSpeed(smoothBps),
+            cancellable: false,
             status: 'success'
           };
           chatStore.showToast({ type: 'success', message: `文件已发送给 ${displayName}` });
@@ -446,8 +612,31 @@
               activeFileTransfer.value = null;
             }
           }, 1200);
-          return true;
+          transferControl.value = null;
+          return 'success';
         } catch (error) {
+          const cancelled = transferControl.value?.cancelled || isCancelError(error);
+          transferControl.value = null;
+          if (cancelled) {
+            if (!activeFileTransfer.value || activeFileTransfer.value.status !== 'cancelled') {
+              activeFileTransfer.value = {
+                fileName: file.name,
+                targetName: displayName,
+                progress: 0,
+                sentText: formatBytes(0),
+                totalText: formatBytes(totalBytes),
+                speedText: '已取消',
+                cancellable: false,
+                status: 'cancelled'
+              };
+            }
+            setTimeout(() => {
+              if (activeFileTransfer.value && activeFileTransfer.value.targetName === displayName) {
+                activeFileTransfer.value = null;
+              }
+            }, 1200);
+            return 'cancelled';
+          }
           const reason = error && error.message ? error.message : '未知错误';
           activeFileTransfer.value = {
             fileName: file.name,
@@ -455,6 +644,8 @@
             progress: 0,
             sentText: formatBytes(0),
             totalText: formatBytes(totalBytes),
+            speedText: formatSpeed(0),
+            cancellable: false,
             status: 'failed'
           };
           chatStore.showToast({ type: 'error', message: `发送给 ${displayName} 失败：${reason}` });
@@ -463,7 +654,7 @@
               activeFileTransfer.value = null;
             }
           }, 2000);
-          return false;
+          return 'failed';
         }
       }
 
@@ -577,6 +768,20 @@
           return `${(value / 1024).toFixed(2)}KB`;
         }
         return `${value.toFixed(0)}B`;
+      }
+
+      function formatSpeed(bytesPerSecond) {
+        const speed = Math.max(0, Number(bytesPerSecond) || 0);
+        if (speed >= 1024 * 1024 * 1024) {
+          return `${(speed / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+        }
+        if (speed >= 1024 * 1024) {
+          return `${(speed / (1024 * 1024)).toFixed(2)} MB/s`;
+        }
+        if (speed >= 1024) {
+          return `${(speed / 1024).toFixed(2)} KB/s`;
+        }
+        return `${speed.toFixed(0)} B/s`;
       }
 
       async function manualSpeedTest() {
@@ -749,6 +954,14 @@
         showShareModal.value = false;
       }
 
+      function openConnectionHintModal() {
+        showConnectionHintModal.value = true;
+      }
+
+      function closeConnectionHintModal() {
+        showConnectionHintModal.value = false;
+      }
+
       async function copyShareUrl() {
         if (!shareUrl.value) {
           return;
@@ -869,16 +1082,29 @@
         showPublicRoomManager,
         showNetworkPanel,
         showShareModal,
+        showConnectionHintModal,
         selectedShareHost,
         shareHostOptions,
         shareUrl,
         shareQrDataUrl,
         shareQrLoading,
+        isWeChatBrowser,
+        isQQBrowser,
+        isEmbeddedMobileBrowser,
+        embeddedBrowserWarnText,
         manualSpeedTesting,
         lastManualSpeedTestAt,
         networkWidgetRef,
         messagesContainer,
         fileInput,
+        fileSendMode,
+        showFileTargetModal,
+        selectableFileTargets,
+        selectedFileTargetIds,
+        selectedFileTargetCount,
+        selectableFileTargetCount,
+        allFileTargetsSelected,
+        pendingUploadFileName,
         activeFileTransfer,
         currentMode,
         connectionStatus,
@@ -911,6 +1137,10 @@
         sendMessage,
         selectFile,
         handleFileSelect,
+        cancelFileTargetSelection,
+        toggleSelectAllFileTargets,
+        confirmSelectedFileTargets,
+        cancelActiveTransfer,
         saveNickname,
         submitPassword,
         saveAdvancedOptions,
@@ -922,6 +1152,8 @@
         toggleNetworkPanel,
         openShareModal,
         closeShareModal,
+        openConnectionHintModal,
+        closeConnectionHintModal,
         refreshShareQr,
         copyShareUrl,
         previewImage,
