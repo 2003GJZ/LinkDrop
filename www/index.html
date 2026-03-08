@@ -8,9 +8,9 @@
   <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
   <script src="https://unpkg.com/vue-demi@latest/lib/index.iife.js"></script>
   <script src="https://unpkg.com/pinia@2/dist/pinia.iife.js"></script>
-  <script src="./vendor/qrcode.min.js?v=34"></script>
-  <script src="./xchatuser.js?v=34"></script>
-  <link rel="stylesheet" href="./style-light.css?v=34">
+  <script src="./vendor/qrcode.min.js?v=35"></script>
+  <script src="./xchatuser.js?v=35"></script>
+  <link rel="stylesheet" href="./style-light.css?v=35">
 </head>
 <body>
   <div id="app">
@@ -270,11 +270,40 @@
               <div v-if="shareQrLoading" class="share-qr-loading">二维码生成中...</div>
               <img v-else-if="shareQrDataUrl" :src="shareQrDataUrl" alt="share-qrcode" class="share-qr-image">
             </div>
+            <div class="share-speed-hint">
+              <span>⚠️ 使用系统浏览器打开速度更快</span>
+              <button @click="openConnectionHintModal" class="share-speed-hint-btn" title="查看说明">!</button>
+            </div>
+            <div v-if="isEmbeddedMobileBrowser" class="share-embed-warning">{{ embeddedBrowserWarnText }}</div>
             <div class="room-hint">建议同 WiFi 下使用本机局域网 IP 扫码进入。</div>
           </div>
           <div class="modal-footer">
             <button @click="copyShareUrl" class="btn-secondary">复制链接</button>
             <button @click="refreshShareQr" class="btn-primary">刷新二维码</button>
+          </div>
+        </div>
+      </div>
+    </transition>
+
+    <transition name="modal">
+      <div v-if="showConnectionHintModal" class="modal-overlay" @click.self="closeConnectionHintModal">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h3>连接提示</h3>
+            <button @click="closeConnectionHintModal" class="modal-close"><svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/></svg></button>
+          </div>
+          <div class="modal-body">
+            <div class="help-paragraph">为获得更好的传输速度，建议使用系统浏览器打开页面。</div>
+            <div class="help-paragraph">如果使用微信、QQ 等内置浏览器扫码，可能会出现以下情况：</div>
+            <div class="help-list">• 文件传输速度较慢</div>
+            <div class="help-list">• 局域网连接失败</div>
+            <div class="help-list">• WebRTC 连接受限</div>
+            <div class="help-paragraph help-paragraph-spaced">建议操作：</div>
+            <div class="help-list">1. 使用手机自带浏览器扫码</div>
+            <div class="help-list">2. 如果已在微信中打开，请点击右上角“…”选择“在浏览器中打开”</div>
+          </div>
+          <div class="modal-footer">
+            <button @click="closeConnectionHintModal" class="btn-primary">我知道了</button>
           </div>
         </div>
       </div>
@@ -345,6 +374,12 @@
                 {{ detectingNetworkOptions ? '检测中...' : '重新检测网段' }}
               </button>
             </div>
+            <div class="advanced-help-card">
+              <div class="advanced-help-title">局域网连接问题排查</div>
+              <div class="advanced-help-item">如果设备处于 VPN 网络环境，可能会影响局域网发现和直连。</div>
+              <div class="advanced-help-item">建议：关闭 VPN 后重试，或在本页手动填写局域网网段信息。</div>
+              <div class="advanced-help-item">使用微信 / QQ 内置浏览器、网络限制 UDP 也可能导致连接失败。</div>
+            </div>
           </div>
           <div class="modal-footer">
             <button @click="showAdvancedModal = false" class="btn-secondary">取消</button>
@@ -355,10 +390,10 @@
     </transition>
   </div>
 
-  <script src="./app/core.js?v=34"></script>
-  <script src="./app/peer-state.js?v=34"></script>
-  <script src="./app/network-health.js?v=34"></script>
-  <script src="./app/stores.js?v=34"></script>
-  <script src="./app/main.js?v=34"></script>
+  <script src="./app/core.js?v=35"></script>
+  <script src="./app/peer-state.js?v=35"></script>
+  <script src="./app/network-health.js?v=35"></script>
+  <script src="./app/stores.js?v=35"></script>
+  <script src="./app/main.js?v=35"></script>
 </body>
 </html>

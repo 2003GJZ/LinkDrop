@@ -945,6 +945,50 @@ body {
   font-size: 0.875rem;
 }
 
+.share-speed-hint {
+  margin-top: 0.625rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid rgba(255, 184, 77, 0.45);
+  border-radius: var(--radius-md);
+  background: rgba(255, 184, 77, 0.08);
+  color: #9a6a1f;
+  font-size: 0.75rem;
+  padding: 0.35rem 0.5rem;
+}
+
+.share-speed-hint-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 184, 77, 0.7);
+  background: #fff7e9;
+  color: #9a6a1f;
+  font-size: 0.72rem;
+  line-height: 1;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.share-speed-hint-btn:hover {
+  background: #ffefcf;
+}
+
+.share-embed-warning {
+  margin-top: 0.5rem;
+  border: 1px solid rgba(255, 138, 128, 0.35);
+  border-radius: var(--radius-md);
+  background: rgba(255, 138, 128, 0.1);
+  color: #9d4a42;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  padding: 0.45rem 0.55rem;
+}
+
 .modal-header {
   display: flex;
   align-items: center;
@@ -1015,6 +1059,27 @@ body {
   align-items: center;
   gap: 0.5rem;
   margin-bottom: 0.625rem;
+}
+
+.advanced-help-card {
+  margin-top: 0.625rem;
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  padding: 0.65rem 0.75rem;
+}
+
+.advanced-help-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 0.3rem;
+}
+
+.advanced-help-item {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  line-height: 1.5;
 }
 
 .ip-chip-wrap {
@@ -1111,6 +1176,23 @@ body {
   flex-shrink: 0;
   font-size: 0.75rem;
   color: var(--text-muted);
+}
+
+.help-paragraph {
+  font-size: 0.85rem;
+  color: var(--text-primary);
+  line-height: 1.6;
+  margin-bottom: 0.45rem;
+}
+
+.help-paragraph-spaced {
+  margin-top: 0.6rem;
+}
+
+.help-list {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.6;
 }
 
 /* ==================== Toast 通知 ==================== */

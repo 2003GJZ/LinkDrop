@@ -35,6 +35,7 @@
       const selectedFileTargetIds = ref([]);
       const pendingUploadFile = ref(null);
       const showShareModal = ref(false);
+      const showConnectionHintModal = ref(false);
       const selectedShareHost = ref('');
       const shareUrl = ref('');
       const shareQrDataUrl = ref('');
@@ -128,6 +129,18 @@
       const pendingUploadFileName = computed(() => (
         pendingUploadFile.value ? pendingUploadFile.value.name : ''
       ));
+      const isWeChatBrowser = computed(() => /micromessenger/i.test(navigator.userAgent || ''));
+      const isQQBrowser = computed(() => /(mqqbrowser| qq\/)/i.test((navigator.userAgent || '').toLowerCase()));
+      const isEmbeddedMobileBrowser = computed(() => isWeChatBrowser.value || isQQBrowser.value);
+      const embeddedBrowserWarnText = computed(() => {
+        if (isWeChatBrowser.value) {
+          return '⚠️ 当前为微信内置浏览器，传输速度可能较慢，建议右上角“…”选择“在浏览器中打开”。';
+        }
+        if (isQQBrowser.value) {
+          return '⚠️ 当前为 QQ 内置浏览器，可能影响局域网连接与传输速度，建议在系统浏览器打开。';
+        }
+        return '';
+      });
       const shareHostOptions = computed(() => {
         const options = [];
         const existed = new Set();
@@ -824,6 +837,14 @@
         showShareModal.value = false;
       }
 
+      function openConnectionHintModal() {
+        showConnectionHintModal.value = true;
+      }
+
+      function closeConnectionHintModal() {
+        showConnectionHintModal.value = false;
+      }
+
       async function copyShareUrl() {
         if (!shareUrl.value) {
           return;
@@ -944,11 +965,16 @@
         showPublicRoomManager,
         showNetworkPanel,
         showShareModal,
+        showConnectionHintModal,
         selectedShareHost,
         shareHostOptions,
         shareUrl,
         shareQrDataUrl,
         shareQrLoading,
+        isWeChatBrowser,
+        isQQBrowser,
+        isEmbeddedMobileBrowser,
+        embeddedBrowserWarnText,
         manualSpeedTesting,
         lastManualSpeedTestAt,
         networkWidgetRef,
@@ -1008,6 +1034,8 @@
         toggleNetworkPanel,
         openShareModal,
         closeShareModal,
+        openConnectionHintModal,
+        closeConnectionHintModal,
         refreshShareQr,
         copyShareUrl,
         previewImage,
