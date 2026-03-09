@@ -11,8 +11,8 @@
   <script src="./vendor/qrcode.min.js?v=35"></script>
   <script src="./app/transfer-protocol.js?v=36"></script>
   <script src="./app/transfer-adaptive.js?v=38"></script>
-  <script src="./xchatuser.js?v=41"></script>
-  <link rel="stylesheet" href="./style-light.css?v=36">
+  <script src="./xchatuser.js?v=43"></script>
+  <link rel="stylesheet" href="./style-light.css?v=37">
 </head>
 <body>
   <div id="app">
@@ -367,13 +367,28 @@
               <input id="manualAdvancedCheck" v-model="useManualAdvanced" type="checkbox">
               <label for="manualAdvancedCheck">启用手动填写（兜底）</label>
             </div>
+            <details v-if="useManualAdvanced" class="advanced-tip-card advanced-tip-toggle">
+              <summary class="advanced-tip-summary">如何填写？</summary>
+              <div class="advanced-tip-body">
+                <div class="advanced-tip-item">1) 先看该网卡的 IPv4 和子网掩码，默认网关为空通常是正常的。</div>
+                <div class="advanced-tip-item">2) 手动候选前缀按掩码填写：<code>255.255.255.0 → 192.168.1.</code>，<code>255.255.0.0 → 192.168.</code>。</div>
+                <div class="advanced-tip-item">3) 手动 LAN 分组键是可选项，两端填同一个值即可分到同组（例如 <code>office-a</code>）。</div>
+                <div class="advanced-tip-item">4) 多网卡/VPN 场景建议勾选“仅发送 host 候选”。</div>
+              </div>
+            </details>
             <div v-if="useManualAdvanced" class="advanced-item">
               <label>手动 LAN 分组键（可选）</label>
-              <input v-model="manualLanKeyInput" type="text" maxlength="64" placeholder="例如 net-192-168-1" class="input-field">
+              <input v-model="manualLanKeyInput" list="manualLanKeyHistoryList" type="text" maxlength="64" placeholder="例如 net-192-168-1" class="input-field">
+              <datalist id="manualLanKeyHistoryList">
+                <option v-for="item in manualLanKeyHistory" :key="`lan-${item}`" :value="item"></option>
+              </datalist>
             </div>
             <div v-if="useManualAdvanced" class="advanced-item">
               <label>手动候选前缀（可选）</label>
-              <input v-model="manualCandidatePrefixInput" type="text" maxlength="32" placeholder="例如 192.168.1." class="input-field">
+              <input v-model="manualCandidatePrefixInput" list="manualCandidatePrefixHistoryList" type="text" maxlength="32" placeholder="例如 192.168.1." class="input-field">
+              <datalist id="manualCandidatePrefixHistoryList">
+                <option v-for="item in manualCandidatePrefixHistory" :key="`prefix-${item}`" :value="item"></option>
+              </datalist>
             </div>
             <div v-if="useManualAdvanced" class="advanced-check">
               <input id="manualHostOnlyCheck" v-model="manualHostCandidatesOnlyInput" type="checkbox">
@@ -403,7 +418,7 @@
   <script src="./app/core.js?v=35"></script>
   <script src="./app/peer-state.js?v=35"></script>
   <script src="./app/network-health.js?v=35"></script>
-  <script src="./app/stores.js?v=36"></script>
-  <script src="./app/main.js?v=37"></script>
+  <script src="./app/stores.js?v=37"></script>
+  <script src="./app/main.js?v=39"></script>
 </body>
 </html>

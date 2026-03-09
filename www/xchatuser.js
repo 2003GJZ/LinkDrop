@@ -18,7 +18,7 @@ const DEFAULT_SEND_WINDOW = transferProtocol ? transferProtocol.DEFAULT_SEND_WIN
 const DEFAULT_MAX_BUFFERED_AMOUNT = transferProtocol ? transferProtocol.DEFAULT_MAX_BUFFERED_AMOUNT : 1024 * 1024;
 const DEFAULT_BUFFERED_LOW_THRESHOLD = transferProtocol ? transferProtocol.DEFAULT_BUFFERED_LOW_THRESHOLD : 512 * 1024;
 const MIN_CHUNK_SIZE = 8 * 1024;
-const MAX_CHUNK_SIZE = 256 * 1024;
+const MAX_CHUNK_SIZE = 64 * 1024;
 const MIN_SEND_WINDOW = 8;
 const MAX_SEND_WINDOW = 128;
 const FILE_END_CONFIRM_TIMEOUT_MS = 120000;
@@ -39,8 +39,8 @@ const controlConnOption = {
 };
 
 const fileConnOption = {
-  ordered: true,
-  maxRetransmits: 10
+  // Use reliable unordered delivery to avoid HOL blocking while keeping transport reliability.
+  ordered: false
 };
 
 function clamp(value, min, max) {
@@ -55,15 +55,15 @@ function createChunkPolicy() {
   return {
     resolveChunkSizeByRtt(rttMs) {
       if (rttMs < 10) {
-        return 256 * 1024;
-      }
-      if (rttMs < 50) {
-        return 128 * 1024;
-      }
-      if (rttMs < 120) {
         return 64 * 1024;
       }
-      return 32 * 1024;
+      if (rttMs < 50) {
+        return 64 * 1024;
+      }
+      if (rttMs < 120) {
+        return 32 * 1024;
+      }
+      return 16 * 1024;
     }
   };
 }
@@ -304,6 +304,7 @@ class XChatUser {
     this.fileChannel = null;
     this.connAddressTarget = null;
     this.connAddressMe = null;
+    this.connectionPromise = null;
     this.pendingRemoteCandidates = [];
     this.onicecandidate = () => { };
     this.#resetActiveSendState();
@@ -316,6 +317,16 @@ class XChatUser {
       throw new Error('connAddressTarget is null');
     }
     if (this.isMe || !this.id) {
+      return this;
+    }
+
+    const currentState = this.getConnectionState();
+    if (
+      this.rtcConn
+      && (currentState === 'connecting' || currentState === 'connected' || currentState === 'completed')
+      && this.connAddressTarget
+      && this.connAddressTarget.sdp === target
+    ) {
       return this;
     }
 
@@ -690,15 +701,15 @@ class XChatUser {
 
   #resolveInitialWindowByRtt(rttMs) {
     if (rttMs < 10) {
-      return 64;
-    }
-    if (rttMs < 50) {
-      return 48;
-    }
-    if (rttMs < 120) {
       return 32;
     }
-    return 24;
+    if (rttMs < 50) {
+      return 24;
+    }
+    if (rttMs < 120) {
+      return 16;
+    }
+    return 12;
   }
 
   #probeRtt(controlChannel, timeoutMs = 3000) {
@@ -1052,6 +1063,11 @@ class XChatUser {
     };
     channel.onclose = () => {
       console.log(`${channel.label || 'file'} channel is closed`);
+      const control = this.#getControlChannel();
+      if (this.#activeSendState && control && control.readyState === 'open') {
+        console.warn('File channel closed during transfer, fallback to control channel');
+        this.#scheduleWindowPump();
+      }
     };
   }
 
@@ -1411,16 +1427,35 @@ class XChatUser {
 
   async #ensureFileChannelReady() {
     const fileChannel = this.fileChannel;
-    if (!fileChannel) {
-      return this.#getControlChannel();
+    const controlChannel = this.#getControlChannel();
+
+    // Stability first: if control is available, do not block on file channel open.
+    if (controlChannel && controlChannel.readyState === 'open') {
+      return controlChannel;
     }
 
-    if (fileChannel.readyState === 'open') {
+    if (fileChannel && fileChannel.readyState === 'open') {
       return fileChannel;
     }
 
-    await this.#waitChannelOpen(fileChannel, 5000);
-    return fileChannel;
+    if (fileChannel) {
+      try {
+        await this.#waitChannelOpen(fileChannel, 3000);
+      } catch (error) {
+        if (!controlChannel || controlChannel.readyState !== 'open') {
+          throw error;
+        }
+      }
+    }
+
+    if (fileChannel && fileChannel.readyState === 'open') {
+      return fileChannel;
+    }
+    if (controlChannel && controlChannel.readyState === 'open') {
+      return controlChannel;
+    }
+
+    throw new Error('Transfer channel is not open');
   }
 
   #waitChannelOpen(channel, timeoutMs) {
@@ -1455,11 +1490,14 @@ class XChatUser {
   }
 
   #getFileSendChannel() {
+    const control = this.#getControlChannel();
+    if (control && control.readyState === 'open') {
+      return control;
+    }
     if (this.fileChannel && this.fileChannel.readyState === 'open') {
       return this.fileChannel;
     }
-
-    return this.#getControlChannel();
+    return control || this.fileChannel;
   }
 
   #setTransferTimeout() {
@@ -1512,9 +1550,13 @@ class XChatUser {
       payload: buffer
     });
 
-    const channel = this.#getFileSendChannel();
+    let channel = this.#getFileSendChannel();
     if (!channel || channel.readyState !== 'open') {
-      throw new Error('File channel is not open');
+      await this.#ensureFileChannelReady();
+      channel = this.#getFileSendChannel();
+    }
+    if (!channel || channel.readyState !== 'open') {
+      throw new Error('Transfer channel is not open');
     }
 
     await this.checkBufferedAmount(channel, packet.byteLength || 0);

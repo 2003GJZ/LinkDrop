@@ -910,6 +910,10 @@
         }
         const targets = this.users.filter(user => user.id !== this.me.id);
         for (const target of targets) {
+          const state = target.getConnectionState ? target.getConnectionState() : '';
+          if (target.connectionPromise || state === 'connected' || state === 'completed' || state === 'connecting') {
+            continue;
+          }
           target.onicecandidate = (candidate) => {
             if (scopedVersion !== appStore.scopeVersion) {
               return;
@@ -924,7 +928,7 @@
               data: { candidate }
             }));
           };
-          target.createConnection().then(() => {
+          target.connectionPromise = target.createConnection().then(() => {
             if (scopedVersion !== appStore.scopeVersion) {
               return;
             }
@@ -935,6 +939,8 @@
               data: { targetAddr: target.connAddressMe }
             }));
           }).catch(() => {
+          }).finally(() => {
+            target.connectionPromise = null;
           });
         }
       },
@@ -954,6 +960,10 @@
         if (!user) {
           return;
         }
+        const state = user.getConnectionState ? user.getConnectionState() : '';
+        if (user.connectionPromise || state === 'connecting' || state === 'connected' || state === 'completed') {
+          return;
+        }
         user.onicecandidate = (candidate) => {
           if (scopedVersion !== appStore.scopeVersion) {
             return;
@@ -969,7 +979,8 @@
           }));
         };
         try {
-          await user.connectTarget(data.offer.sdp);
+          user.connectionPromise = user.connectTarget(data.offer.sdp);
+          await user.connectionPromise;
           if (scopedVersion !== appStore.scopeVersion) {
             return;
           }
@@ -982,6 +993,8 @@
           this.updateUserConnectionState(user);
         } catch (error) {
           console.error('joinConnection failed:', error);
+        } finally {
+          user.connectionPromise = null;
         }
       },
 

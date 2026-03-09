@@ -1086,6 +1086,65 @@ body {
   margin-bottom: 0.625rem;
 }
 
+.advanced-tip-card {
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  padding: 0.625rem 0.75rem;
+  margin-bottom: 0.625rem;
+}
+
+.advanced-tip-title {
+  font-size: 0.8rem;
+  color: var(--text-primary);
+  font-weight: 600;
+  margin-bottom: 0.35rem;
+}
+
+.advanced-tip-item {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.advanced-tip-item code {
+  font-size: 0.72rem;
+  padding: 0.05rem 0.28rem;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+}
+
+.advanced-tip-toggle {
+  padding: 0.5rem 0.75rem;
+}
+
+.advanced-tip-summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--primary-color);
+  user-select: none;
+  list-style: none;
+}
+
+.advanced-tip-summary::-webkit-details-marker {
+  display: none;
+}
+
+.advanced-tip-summary::before {
+  content: "?";
+  margin-right: 0.35rem;
+  font-size: 0.78rem;
+}
+
+.advanced-tip-body {
+  margin-top: 0.45rem;
+  display: grid;
+  gap: 0.18rem;
+}
+
 .advanced-help-card {
   margin-top: 0.625rem;
   border: 1px dashed var(--border-color);

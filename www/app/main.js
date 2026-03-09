@@ -3,6 +3,7 @@
   const core = global.InternalChatCore;
   const peerState = global.InternalChatPeerState || {};
   const { pinia, useAppStore, useChatStore, useUserStore } = global.InternalChatStores;
+  const MANUAL_ADVANCED_HISTORY_KEY = 'internal_chat_manual_advanced_history_v1';
 
   const app = createApp({
     setup() {
@@ -22,6 +23,8 @@
       const manualLanKeyInput = ref('');
       const manualCandidatePrefixInput = ref('');
       const manualHostCandidatesOnlyInput = ref(false);
+      const manualLanKeyHistory = ref([]);
+      const manualCandidatePrefixHistory = ref([]);
       const showPublicRoomManager = ref(true);
       const showNetworkPanel = ref(false);
       const manualSpeedTesting = ref(false);
@@ -163,8 +166,72 @@
         return options;
       });
 
+      const manualHistoryHostOnly = ref(false);
+
+      function loadManualAdvancedHistory() {
+        try {
+          const raw = localStorage.getItem(MANUAL_ADVANCED_HISTORY_KEY);
+          if (!raw) {
+            return;
+          }
+          const parsed = JSON.parse(raw);
+          const lanKeys = Array.isArray(parsed.lanKeys) ? parsed.lanKeys : [];
+          const candidatePrefixes = Array.isArray(parsed.candidatePrefixes) ? parsed.candidatePrefixes : [];
+          manualLanKeyHistory.value = lanKeys
+            .map(item => String(item || '').trim())
+            .filter(Boolean)
+            .slice(0, 8);
+          manualCandidatePrefixHistory.value = candidatePrefixes
+            .map(item => String(item || '').trim())
+            .filter(Boolean)
+            .slice(0, 8);
+          manualHistoryHostOnly.value = Boolean(parsed.hostCandidatesOnly);
+        } catch (error) {
+          console.warn('load manual advanced history failed:', error);
+        }
+      }
+
+      function saveManualAdvancedHistory() {
+        try {
+          localStorage.setItem(MANUAL_ADVANCED_HISTORY_KEY, JSON.stringify({
+            lanKeys: manualLanKeyHistory.value.slice(0, 8),
+            candidatePrefixes: manualCandidatePrefixHistory.value.slice(0, 8),
+            hostCandidatesOnly: Boolean(manualHistoryHostOnly.value)
+          }));
+        } catch (error) {
+          console.warn('save manual advanced history failed:', error);
+        }
+      }
+
+      function pushManualHistoryEntry(historyRef, value) {
+        const trimmed = String(value || '').trim();
+        if (!trimmed) {
+          return;
+        }
+        historyRef.value = [trimmed, ...historyRef.value.filter(item => item !== trimmed)].slice(0, 8);
+      }
+
+      function rememberManualAdvancedInput({ lanKey = '', candidatePrefix = '', hostCandidatesOnly = false } = {}) {
+        pushManualHistoryEntry(manualLanKeyHistory, lanKey);
+        pushManualHistoryEntry(manualCandidatePrefixHistory, candidatePrefix);
+        manualHistoryHostOnly.value = Boolean(hostCandidatesOnly);
+        saveManualAdvancedHistory();
+      }
+
+      function applyManualAdvancedPrefill() {
+        const lanKeyFromStore = (appStore.lanKey || '').trim();
+        const prefixFromStore = (appStore.candidatePrefix || '').trim();
+        const hasStoreConfig = Boolean(lanKeyFromStore || prefixFromStore || appStore.hostCandidatesOnly);
+
+        manualLanKeyInput.value = lanKeyFromStore || manualLanKeyHistory.value[0] || '';
+        manualCandidatePrefixInput.value = prefixFromStore || manualCandidatePrefixHistory.value[0] || '';
+        manualHostCandidatesOnlyInput.value = hasStoreConfig
+          ? Boolean(appStore.hostCandidatesOnly)
+          : Boolean(manualHistoryHostOnly.value);
+      }
       onMounted(async () => {
         appStore.initializeApp();
+        loadManualAdvancedHistory();
         nicknameInput.value = appStore.nickname;
         await refreshNetworkOptions();
         syncSelectedNetworkOption();
@@ -218,9 +285,7 @@
         if (visible) {
           refreshNetworkOptions();
           syncSelectedNetworkOption();
-          manualLanKeyInput.value = appStore.lanKey || '';
-          manualCandidatePrefixInput.value = appStore.candidatePrefix || '';
-          manualHostCandidatesOnlyInput.value = appStore.hostCandidatesOnly;
+          applyManualAdvancedPrefill();
         }
       });
 
@@ -240,12 +305,15 @@
       function syncSelectedNetworkOption() {
         const candidatePrefix = (appStore.candidatePrefix || '').trim();
         const lanKey = (appStore.lanKey || '').trim();
-        if (!candidatePrefix && !lanKey) {
+        const hostOnly = Boolean(appStore.hostCandidatesOnly);
+        if (!candidatePrefix && !lanKey && !hostOnly) {
           selectedNetworkOption.value = 'auto';
           useManualAdvanced.value = false;
           return;
         }
-        const matched = networkOptions.value.find(option => option.prefix === candidatePrefix || option.lanKey === lanKey);
+        const matched = !hostOnly
+          ? networkOptions.value.find(option => option.prefix === candidatePrefix || option.lanKey === lanKey)
+          : null;
         if (matched) {
           selectedNetworkOption.value = matched.id;
           useManualAdvanced.value = false;
@@ -1012,10 +1080,17 @@
             chatStore.showToast({ type: 'warning', message: '手动 LAN 分组键仅支持字母数字 . _ -' });
             return;
           }
+          const normalizedCandidatePrefix = (manualCandidatePrefixInput.value || '').trim();
+          const hostOnly = Boolean(manualHostCandidatesOnlyInput.value);
+          rememberManualAdvancedInput({
+            lanKey: normalizedManualLanKey,
+            candidatePrefix: normalizedCandidatePrefix,
+            hostCandidatesOnly: hostOnly
+          });
           appStore.applyAdvancedOptions({
             lanKey: normalizedManualLanKey,
-            candidatePrefix: (manualCandidatePrefixInput.value || '').trim(),
-            hostCandidatesOnly: Boolean(manualHostCandidatesOnlyInput.value)
+            candidatePrefix: normalizedCandidatePrefix,
+            hostCandidatesOnly: hostOnly
           });
         } else {
           const selected = networkOptions.value.find(option => option.id === selectedNetworkOption.value) || networkOptions.value[0];
@@ -1079,6 +1154,8 @@
         manualLanKeyInput,
         manualCandidatePrefixInput,
         manualHostCandidatesOnlyInput,
+        manualLanKeyHistory,
+        manualCandidatePrefixHistory,
         showPublicRoomManager,
         showNetworkPanel,
         showShareModal,
