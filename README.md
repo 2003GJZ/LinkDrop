@@ -30,25 +30,41 @@ demo演示：https://fagedongxi.com
 比如新装的win系统需要从mac系统传一些需要🪜才能下载的软件或者搜到的一些东西
 
 ## 部署/启动
-> 自`1.1.0`版本后，不再需要单独部署网页端了，仅启动一个服务端即可
-
-参考视频：https://v.douyin.com/zp_dXkV1fys/
+> 自 `1.1.0` 版本后，不再需要单独部署网页端，仅启动一个服务端即可。
 
 ### 源码方式
-1. 安装nodejs，node版本没有测试，我用的是 `16.20.2`
-2. 下载源码
-3. 进入 项目根目录，运行 `npm install`
-4. 运行 `npm run start [port]` ，例如 `npm run start 8081`
+1. 安装 Node.js（建议 `18+`）。
+2. 拉取源码并进入项目根目录。
+3. 安装依赖：`npm install`
+4. 启动服务：`npm run start [port]`，例如 `npm run start 8081`
+
+### Docker 方式（推荐服务器部署）
+1. 构建镜像：
+```bash
+docker build -t linkdrop:1.1.4 .
+```
+2. 运行容器：
+```bash
+docker run -d \
+  --name linkdrop \
+  -p 8081:8081 \
+  -e PORT=8081 \
+  --restart unless-stopped \
+  linkdrop:1.1.4
+```
+
+完整操作手册见：[DOCKER_DEPLOYMENT.md](DOCKER_DEPLOYMENT.md)
 
 ### 二进制方式
 * 下载对应平台的可执行文件，直接执行即可
 * 默认监听 `8081` 端口，可通过参数指定端口，例如 `./internal-chat-linux 8082`
-* 如果你用windows，可参考 https://v.douyin.com/CeiJahpLD/ 注册成服务
 
-## 房间配置
+## 房间与中继配置
 * 配置文件名：`room_pwd.json`
-* 存放目录：应用同级目录
+* 默认读取位置：应用同级目录（Docker 内对应 `/app/room_pwd.json`）
 * 格式：参考样例 `.room_pwd.json`
+* TURN（中继）配置通过 `room_pwd.json` 的 `turns` 字段下发
+* 按当前代码，TURN 配置用于**私有房间模式**（`/{roomId}`）
 
 ## 常见问题：
 在线列表看见对方，但一直处于断开的状态且无法发送消息：
@@ -57,6 +73,11 @@ demo演示：https://fagedongxi.com
   > 解决方案：
   >  1. 私有部署「LinkDrop」+「TURN中转服务coturn」
   >  2. 配置房间增加TURN支持（ `.room_pwd.json` 样例文件中有TURN的配置格式）
+
+启动时是否必须传递中继配置文件（TURN）？
+* 同一局域网互传：通常不需要 TURN。
+* 公网跨 NAT 且追求稳定：建议部署 coturn 并配置 `room_pwd.json`。
+* 本项目不是通过启动参数传 TURN；而是读取 `room_pwd.json` 文件。
 
 ## 视频通话
 * 支持房间内用户之间发起 WebRTC 视频通话
