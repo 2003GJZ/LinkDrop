@@ -1,4 +1,4 @@
-const CONNECTION_STATES = {
+﻿const CONNECTION_STATES = {
   DISCONNECTED: 'disconnected',
   CONNECTING: 'connecting',
   CONNECTED: 'connected',
@@ -13,14 +13,18 @@ const CONTROL_CHANNEL_LABEL = 'control';
 const FILE_CHANNEL_LABEL = 'file';
 const LEGACY_CHANNEL_LABEL = 'chat';
 
-const DEFAULT_CHUNK_SIZE = transferProtocol ? transferProtocol.DEFAULT_CHUNK_SIZE : 64 * 1024;
-const DEFAULT_SEND_WINDOW = transferProtocol ? transferProtocol.DEFAULT_SEND_WINDOW : 32;
-const DEFAULT_MAX_BUFFERED_AMOUNT = transferProtocol ? transferProtocol.DEFAULT_MAX_BUFFERED_AMOUNT : 1024 * 1024;
-const DEFAULT_BUFFERED_LOW_THRESHOLD = transferProtocol ? transferProtocol.DEFAULT_BUFFERED_LOW_THRESHOLD : 512 * 1024;
-const MIN_CHUNK_SIZE = 8 * 1024;
-const MAX_CHUNK_SIZE = 128 * 1024;
-const MIN_SEND_WINDOW = 8;
-const MAX_SEND_WINDOW = 128;
+const DEFAULT_CHUNK_SIZE = transferProtocol ? transferProtocol.DEFAULT_CHUNK_SIZE : 256 * 1024;
+const DEFAULT_PACKET_SIZE = transferProtocol ? transferProtocol.DEFAULT_PACKET_SIZE : 16 * 1024;
+const DEFAULT_SEND_WINDOW = transferProtocol ? transferProtocol.DEFAULT_SEND_WINDOW : 8;
+const DEFAULT_MAX_BUFFERED_AMOUNT = transferProtocol ? transferProtocol.DEFAULT_MAX_BUFFERED_AMOUNT : 8 * 1024 * 1024;
+const DEFAULT_BUFFERED_LOW_THRESHOLD = transferProtocol ? transferProtocol.DEFAULT_BUFFERED_LOW_THRESHOLD : 2 * 1024 * 1024;
+const FILE_CHANNEL_COUNT = transferProtocol ? transferProtocol.FILE_CHANNEL_COUNT : 4;
+const ACK_BATCH_SIZE = transferProtocol ? transferProtocol.ACK_BATCH_SIZE : 32;
+const ACK_FLUSH_INTERVAL_MS = transferProtocol ? transferProtocol.ACK_FLUSH_INTERVAL_MS : 120;
+const MIN_CHUNK_SIZE = 32 * 1024;
+const MAX_CHUNK_SIZE = 256 * 1024;
+const MIN_SEND_WINDOW = 4;
+const MAX_SEND_WINDOW = 64;
 const FILE_END_CONFIRM_TIMEOUT_MS = 120000;
 const FILE_END_RESEND_INTERVAL_MS = 2500;
 const FILE_END_MAX_RESEND = 32;
@@ -42,7 +46,6 @@ const fileConnOption = {
   // Use reliable unordered delivery to avoid HOL blocking while keeping transport reliability.
   ordered: false
 };
-
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
@@ -55,15 +58,15 @@ function createChunkPolicy() {
   return {
     resolveChunkSizeByRtt(rttMs) {
       if (rttMs < 10) {
-        return 128 * 1024;
+        return 256 * 1024;
       }
       if (rttMs < 50) {
-        return 96 * 1024;
+        return 256 * 1024;
       }
       if (rttMs < 120) {
-        return 64 * 1024;
+        return 128 * 1024;
       }
-      return 32 * 1024;
+      return 64 * 1024;
     }
   };
 }
@@ -96,12 +99,18 @@ function buildChunkPacket(input) {
   }
 
   const payload = input.payload instanceof Uint8Array ? input.payload : new Uint8Array(input.payload);
-  const packet = new Uint8Array(12 + payload.byteLength);
+  const packet = new Uint8Array(20 + payload.byteLength);
   const view = new DataView(packet.buffer);
-  view.setUint32(0, input.index);
-  view.setUint32(4, input.total);
-  view.setUint32(8, payload.byteLength);
-  packet.set(payload, 12);
+  view.setUint8(0, 0x58);
+  view.setUint8(1, 0x46);
+  view.setUint8(2, 2);
+  view.setUint8(3, 1);
+  view.setUint32(4, input.index);
+  view.setUint32(8, input.total);
+  view.setUint16(12, input.packetIndex || 0);
+  view.setUint16(14, input.packetTotal || 1);
+  view.setUint32(16, payload.byteLength);
+  packet.set(payload, 20);
   return packet.buffer;
 }
 
@@ -116,19 +125,30 @@ function parseChunkPacket(packet) {
   }
 
   const view = new DataView(packetView.buffer, packetView.byteOffset, packetView.byteLength);
-  const index = view.getUint32(0);
-  const total = view.getUint32(4);
-  const size = view.getUint32(8);
+  const isV2Packet = packetView.byteLength >= 20
+    && view.getUint8(0) === 0x58
+    && view.getUint8(1) === 0x46
+    && view.getUint8(2) === 2
+    && view.getUint8(3) === 1;
+  const payloadOffset = isV2Packet ? 20 : 12;
+  const index = isV2Packet ? view.getUint32(4) : view.getUint32(0);
+  const total = isV2Packet ? view.getUint32(8) : view.getUint32(4);
+  const packetIndex = isV2Packet ? view.getUint16(12) : 0;
+  const packetTotal = isV2Packet ? view.getUint16(14) : 1;
+  const size = isV2Packet ? view.getUint32(16) : view.getUint32(8);
 
-  if (packetView.byteLength !== 12 + size) {
+  if (packetView.byteLength !== payloadOffset + size) {
     throw new Error('Invalid chunk packet size');
   }
 
   return {
+    version: isV2Packet ? 2 : 1,
     index,
     total,
+    packetIndex,
+    packetTotal,
     size,
-    payload: packetView.buffer.slice(packetView.byteOffset + 12, packetView.byteOffset + 12 + size)
+    payload: packetView.buffer.slice(packetView.byteOffset + payloadOffset, packetView.byteOffset + payloadOffset + size)
   };
 }
 
@@ -151,6 +171,114 @@ function collectMissingChunkIndexes(chunks) {
   return missing;
 }
 
+function collectChunkRanges(indexes) {
+  if (transferProtocol && typeof transferProtocol.collectChunkRanges === 'function') {
+    return transferProtocol.collectChunkRanges(indexes);
+  }
+
+  if (!Array.isArray(indexes) || indexes.length === 0) {
+    return [];
+  }
+
+  const sorted = Array.from(new Set(indexes
+    .map(index => Math.floor(Number(index)))
+    .filter(index => Number.isFinite(index) && index >= 0)))
+    .sort((a, b) => a - b);
+  const ranges = [];
+  let start = sorted[0];
+  let end = sorted[0];
+
+  for (let i = 1; i < sorted.length; i += 1) {
+    const current = sorted[i];
+    if (current === end + 1) {
+      end = current;
+      continue;
+    }
+    ranges.push({ start, end });
+    start = current;
+    end = current;
+  }
+
+  ranges.push({ start, end });
+  return ranges;
+}
+
+function expandChunkRanges(ranges) {
+  if (transferProtocol && typeof transferProtocol.expandChunkRanges === 'function') {
+    return transferProtocol.expandChunkRanges(ranges);
+  }
+
+  const indexes = [];
+  if (!Array.isArray(ranges)) {
+    return indexes;
+  }
+
+  for (const range of ranges) {
+    if (!range || !Number.isFinite(range.start)) {
+      continue;
+    }
+    const start = Math.max(0, Math.floor(range.start));
+    const end = Math.max(start, Math.floor(Number.isFinite(range.end) ? range.end : start));
+    for (let index = start; index <= end; index += 1) {
+      indexes.push(index);
+    }
+  }
+
+  return indexes;
+}
+
+function collectMissingChunkRanges(chunks) {
+  if (transferProtocol && typeof transferProtocol.collectMissingChunkRanges === 'function') {
+    return transferProtocol.collectMissingChunkRanges(chunks);
+  }
+  return collectChunkRanges(collectMissingChunkIndexes(chunks));
+}
+
+function splitChunkIntoPackets(payload, packetSize) {
+  if (transferProtocol && typeof transferProtocol.splitChunkIntoPackets === 'function') {
+    return transferProtocol.splitChunkIntoPackets(payload, packetSize);
+  }
+
+  const view = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
+  const safePacketSize = Math.max(1024, Math.floor(Number(packetSize) || DEFAULT_PACKET_SIZE));
+  const packets = [];
+  const packetTotal = Math.max(1, Math.ceil(view.byteLength / safePacketSize));
+
+  for (let packetIndex = 0; packetIndex < packetTotal; packetIndex += 1) {
+    const start = packetIndex * safePacketSize;
+    const end = Math.min(start + safePacketSize, view.byteLength);
+    packets.push({
+      packetIndex,
+      packetTotal,
+      payload: view.slice(start, end)
+    });
+  }
+
+  return packets;
+}
+
+function pickFileChannelIndex(chunkIndex, channelCount) {
+  if (transferProtocol && typeof transferProtocol.pickFileChannelIndex === 'function') {
+    return transferProtocol.pickFileChannelIndex(chunkIndex, channelCount);
+  }
+
+  const safeCount = Math.max(1, Math.floor(Number(channelCount) || 1));
+  const safeChunkIndex = Math.max(0, Math.floor(Number(chunkIndex) || 0));
+  return safeChunkIndex % safeCount;
+}
+
+function assembleChunkPackets(packetList) {
+  const validPackets = Array.isArray(packetList) ? packetList.filter(Boolean) : [];
+  const totalBytes = validPackets.reduce((sum, item) => sum + item.byteLength, 0);
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const packet of validPackets) {
+    merged.set(packet instanceof Uint8Array ? packet : new Uint8Array(packet), offset);
+    offset += packet.byteLength;
+  }
+  return merged.buffer;
+}
+
 class XChatUser {
   id = null;
   roomId = null;
@@ -163,6 +291,7 @@ class XChatUser {
   chatChannel = null;
   controlChannel = null;
   fileChannel = null;
+  fileChannels = [];
   candidateArr = [];
   pendingRemoteCandidates = [];
 
@@ -181,6 +310,7 @@ class XChatUser {
   #transferTimeout = null;
   #expectedFileSize = 0;
   #chunkSize = DEFAULT_CHUNK_SIZE;
+  #packetSize = DEFAULT_PACKET_SIZE;
   #sendWindow = DEFAULT_SEND_WINDOW;
   #maxRetries = 3;
   #totalChunks = 0;
@@ -198,6 +328,9 @@ class XChatUser {
   #lastMissingRequestAt = 0;
   #missingRequestRounds = 0;
   #finalizeInProgress = false;
+  #receivedChunkPackets = new Map();
+  #pendingAckChunks = new Set();
+  #ackFlushTimer = null;
 
   async createConnection() {
     const peerConnectionConstraints = {
@@ -279,18 +412,15 @@ class XChatUser {
   }
 
   closeConnection() {
-    if (this.controlChannel) {
-      this.controlChannel.onmessage = null;
-      this.controlChannel.onopen = null;
-      this.controlChannel.onclose = null;
-      this.controlChannel.onerror = null;
-    }
-
-    if (this.fileChannel) {
-      this.fileChannel.onmessage = null;
-      this.fileChannel.onopen = null;
-      this.fileChannel.onclose = null;
-      this.fileChannel.onerror = null;
+    const channels = [this.controlChannel, ...this.fileChannels.filter(Boolean)].filter(Boolean);
+    for (const channel of channels) {
+      channel.onmessage = null;
+      channel.onopen = null;
+      channel.onclose = null;
+      channel.onerror = null;
+      if (typeof channel.onbufferedamountlow !== 'undefined') {
+        channel.onbufferedamountlow = null;
+      }
     }
 
     if (this.rtcConn) {
@@ -302,11 +432,13 @@ class XChatUser {
     this.chatChannel = null;
     this.controlChannel = null;
     this.fileChannel = null;
+    this.fileChannels = [];
     this.connAddressTarget = null;
     this.connAddressMe = null;
     this.connectionPromise = null;
     this.pendingRemoteCandidates = [];
     this.onicecandidate = () => { };
+    this.#clearAckFlushTimer();
     this.#resetActiveSendState();
     this.#cleanupTransfer();
     this.onConnectionStateChange(CONNECTION_STATES.CLOSED);
@@ -441,8 +573,14 @@ class XChatUser {
       this.#setupControlChannel(this.chatChannel);
     }
 
-    if (this.fileChannel) {
-      this.#setupFileChannel(this.fileChannel);
+    for (const channel of this.fileChannels) {
+      if (channel) {
+        this.#setupFileChannel(channel);
+      }
+    }
+
+    if (!this.fileChannel) {
+      this.fileChannel = this.fileChannels[0] || null;
     }
   }
 
@@ -564,15 +702,19 @@ class XChatUser {
 
       this.#lastRttMs = measuredRttMs;
       this.#chunkSize = this.#resolveAdaptiveChunkSize(measuredRttMs);
+      this.#packetSize = Math.min(DEFAULT_PACKET_SIZE, this.#chunkSize);
       const initialWindow = this.#resolveInitialWindowByRtt(measuredRttMs);
       this.#congestionController = createCongestionController(initialWindow);
       this.#sendWindow = this.#congestionController.getWindow();
 
       const transferMeta = Object.assign({}, fileInfo, {
         chunkSize: this.#chunkSize,
+        packetSize: this.#packetSize,
         sendWindow: this.#sendWindow,
+        fileChannels: FILE_CHANNEL_COUNT,
+        ackMode: 'range',
         rttMs: Math.round(measuredRttMs),
-        engineVersion: 'v2_adaptive'
+        engineVersion: 'v2_5_multi'
       });
 
       await this.sendMessage('##FILE_S##' + JSON.stringify(transferMeta));
@@ -701,15 +843,15 @@ class XChatUser {
 
   #resolveInitialWindowByRtt(rttMs) {
     if (rttMs < 10) {
-      return 48;
+      return 12;
     }
     if (rttMs < 50) {
-      return 36;
+      return 8;
     }
     if (rttMs < 120) {
-      return 24;
+      return 6;
     }
-    return 16;
+    return 4;
   }
 
   #probeRtt(controlChannel, timeoutMs = 3000) {
@@ -948,12 +1090,17 @@ class XChatUser {
       return;
     }
 
+    const ranges = collectChunkRanges(chunks);
+    if (ranges.length === 0) {
+      return;
+    }
+
     this.#lastMissingRequestAt = now;
     this.#missingRequestRounds += 1;
-    console.log(`Request missing chunks (${reason}), count=${chunks.length}, round=${this.#missingRequestRounds}`);
+    console.log('Request missing chunk ranges (' + reason + '), count=' + chunks.length + ', round=' + this.#missingRequestRounds);
     await this.sendMessage(JSON.stringify({
       type: '##RETRY_REQUEST##',
-      chunks
+      ranges
     }));
   }
 
@@ -1009,8 +1156,16 @@ class XChatUser {
 
   #createManagedDataChannels() {
     this.controlChannel = this.rtcConn.createDataChannel(CONTROL_CHANNEL_LABEL, controlConnOption);
-    this.fileChannel = this.rtcConn.createDataChannel(FILE_CHANNEL_LABEL, fileConnOption);
     this.chatChannel = this.controlChannel;
+    this.fileChannels = [];
+
+    for (let i = 0; i < FILE_CHANNEL_COUNT; i += 1) {
+      const label = i === 0 ? FILE_CHANNEL_LABEL : FILE_CHANNEL_LABEL + '-' + i;
+      const channel = this.rtcConn.createDataChannel(label, fileConnOption);
+      this.fileChannels.push(channel);
+    }
+
+    this.fileChannel = this.fileChannels[0] || null;
   }
 
   #assignIncomingChannel(channel) {
@@ -1020,8 +1175,8 @@ class XChatUser {
       return;
     }
 
-    if (channel.label === FILE_CHANNEL_LABEL) {
-      this.fileChannel = channel;
+    if (channel.label === FILE_CHANNEL_LABEL || /^file-\d+$/.test(channel.label)) {
+      this.#registerFileChannel(channel);
       return;
     }
 
@@ -1031,9 +1186,7 @@ class XChatUser {
       return;
     }
 
-    if (!this.fileChannel) {
-      this.fileChannel = channel;
-    }
+    this.#registerFileChannel(channel);
   }
 
   #setupControlChannel(channel) {
@@ -1055,17 +1208,29 @@ class XChatUser {
   #setupFileChannel(channel) {
     channel.binaryType = 'arraybuffer';
     channel.bufferedAmountLowThreshold = this.#bufferedLowThreshold;
+    channel.onbufferedamountlow = () => {
+      if (this.#activeSendState) {
+        this.#scheduleWindowPump();
+      }
+    };
     channel.onmessage = async (e) => {
       await this.#handleIncomingMessage(e.data);
     };
     channel.onopen = () => {
-      console.log(`${channel.label || 'file'} channel is open`);
+      console.log((channel.label || 'file') + ' channel is open');
+      this.#registerFileChannel(channel);
+      if (this.#activeSendState) {
+        this.#scheduleWindowPump();
+      }
     };
     channel.onclose = () => {
-      console.log(`${channel.label || 'file'} channel is closed`);
+      console.log((channel.label || 'file') + ' channel is closed');
+      if (this.fileChannel === channel) {
+        this.fileChannel = this.fileChannels.find(item => item && item.readyState === 'open') || this.fileChannels[0] || null;
+      }
       const control = this.#getControlChannel();
       if (this.#activeSendState && control && control.readyState === 'open') {
-        console.warn('File channel closed during transfer, fallback to control channel');
+        console.warn('File channel closed during transfer, fallback to remaining channels/control channel');
         this.#scheduleWindowPump();
       }
     };
@@ -1086,6 +1251,9 @@ class XChatUser {
   async #handleControlMessage(message) {
     if (message.startsWith('##FILE_S##')) {
       this.#stopMissingAudit();
+      this.#clearAckFlushTimer();
+      this.#pendingAckChunks.clear();
+      this.#receivedChunkPackets.clear();
       this.#fileEndSeen = false;
       this.#lastMissingRequestAt = 0;
       this.#missingRequestRounds = 0;
@@ -1097,6 +1265,8 @@ class XChatUser {
       } else {
         this.#chunkSize = DEFAULT_CHUNK_SIZE;
       }
+      const announcedPacketSize = this.#normalizeChunkSize(this.fileInfo.packetSize);
+      this.#packetSize = Math.min(this.#chunkSize, announcedPacketSize || DEFAULT_PACKET_SIZE);
       this.#expectedFileSize = this.fileInfo.size;
       this.#totalChunks = Math.ceil(this.#expectedFileSize / this.#chunkSize);
       this.receivedChunks = new Array(this.#totalChunks).fill(null);
@@ -1145,12 +1315,18 @@ class XChatUser {
     }
 
     if (parsed.type === '##RETRY_REQUEST##') {
-      await this.#handleRetryRequest(parsed.chunks || []);
+      await this.#handleRetryRequest(parsed.ranges || parsed.chunks || []);
       return;
     }
 
     if (parsed.type === '##CHUNK_ACK##') {
-      this.#handleChunkAck(parsed.index);
+      if (Array.isArray(parsed.ranges)) {
+        for (const ackIndex of expandChunkRanges(parsed.ranges)) {
+          this.#handleChunkAck(ackIndex);
+        }
+      } else {
+        this.#handleChunkAck(parsed.index);
+      }
       return;
     }
 
@@ -1165,32 +1341,73 @@ class XChatUser {
     this.#setTransferTimeout();
 
     const parsedChunk = parseChunkPacket(packet);
-    const { index, total, size, payload } = parsedChunk;
+    const index = parsedChunk.index;
+    const total = parsedChunk.total;
+    const size = parsedChunk.size;
+    const payload = parsedChunk.payload;
+    const packetIndex = parsedChunk.packetIndex;
+    const packetTotal = parsedChunk.packetTotal;
 
     if (total !== this.#totalChunks) {
-      console.warn(`Chunk total mismatch. expected=${this.#totalChunks}, got=${total}`);
+      console.warn('Chunk total mismatch. expected=' + this.#totalChunks + ', got=' + total);
       return;
     }
 
     if (index < 0 || index >= this.#totalChunks) {
-      console.warn(`Chunk index out of range: ${index}`);
+      console.warn('Chunk index out of range: ' + index);
       return;
     }
 
     if (size !== payload.byteLength) {
-      console.error(`Chunk size mismatch at index ${index}`);
+      console.error('Chunk size mismatch at index ' + index);
       return;
     }
 
-    if (!this.receivedChunks[index]) {
-      this.receivedChunks[index] = payload;
-      this.receivedSize += payload.byteLength;
+    if (this.receivedChunks[index]) {
+      this.#queueChunkAck(index);
+      return;
     }
 
-    await this.sendMessage(JSON.stringify({
-      type: '##CHUNK_ACK##',
-      index
-    }));
+    if (packetTotal <= 1) {
+      this.receivedChunks[index] = payload;
+      this.receivedSize += payload.byteLength;
+      this.#queueChunkAck(index);
+    } else {
+      let chunkState = this.#receivedChunkPackets.get(index);
+      if (!chunkState) {
+        chunkState = {
+          packetTotal,
+          packets: new Array(packetTotal).fill(null),
+          receivedCount: 0,
+          receivedBytes: 0
+        };
+        this.#receivedChunkPackets.set(index, chunkState);
+      }
+
+      if (chunkState.packetTotal !== packetTotal) {
+        console.warn('Packet total mismatch for chunk ' + index + '. expected=' + chunkState.packetTotal + ', got=' + packetTotal);
+        return;
+      }
+
+      if (packetIndex < 0 || packetIndex >= packetTotal) {
+        console.warn('Packet index out of range: chunk=' + index + ', packet=' + packetIndex);
+        return;
+      }
+
+      if (!chunkState.packets[packetIndex]) {
+        chunkState.packets[packetIndex] = payload;
+        chunkState.receivedCount += 1;
+        chunkState.receivedBytes += payload.byteLength;
+      }
+
+      if (chunkState.receivedCount === packetTotal) {
+        const completedChunk = assembleChunkPackets(chunkState.packets);
+        this.#receivedChunkPackets.delete(index);
+        this.receivedChunks[index] = completedChunk;
+        this.receivedSize += completedChunk.byteLength;
+        this.#queueChunkAck(index);
+      }
+    }
 
     if (this.#fileEndSeen && this.receivedSize === this.#expectedFileSize) {
       await this.#finalizeIncomingFile();
@@ -1204,43 +1421,46 @@ class XChatUser {
     this.#finalizeInProgress = true;
 
     try {
-    const missingChunks = collectMissingChunkIndexes(this.receivedChunks);
-    if (missingChunks.length > 0) {
-      await this.#requestMissingChunks(missingChunks, 'finalize');
-      return;
-    }
-
-    if (this.receivedSize !== this.#expectedFileSize) {
-      console.error(`File size mismatch: expected ${this.#expectedFileSize}, got ${this.receivedSize}`);
-      const holes = collectMissingChunkIndexes(this.receivedChunks);
-      if (holes.length > 0) {
-        await this.#requestMissingChunks(holes, 'size-mismatch');
+      const missingChunks = collectMissingChunkIndexes(this.receivedChunks);
+      if (missingChunks.length > 0) {
+        await this.#requestMissingChunks(missingChunks, 'finalize');
+        return;
       }
-      return;
-    }
 
-    // 先确认网络层传输完成，避免大文件 Blob 合并耗时导致发送端卡在 100%
-    await this.sendMessage('##FILE_RECEIVED##');
-    this.#lastFileReceivedAckAt = Date.now();
-    this.#stopMissingAudit();
+      if (this.receivedSize !== this.#expectedFileSize) {
+        console.error('File size mismatch: expected ' + this.#expectedFileSize + ', got ' + this.receivedSize);
+        const holes = collectMissingChunkIndexes(this.receivedChunks);
+        if (holes.length > 0) {
+          await this.#requestMissingChunks(holes, 'size-mismatch');
+        }
+        return;
+      }
 
-    const completedFileInfo = this.fileInfo ? { ...this.fileInfo } : null;
-    const completedChunks = this.receivedChunks ? [...this.receivedChunks] : null;
-    this.#cleanupTransfer();
+      await this.#flushChunkAckQueue(true);
+      await this.sendMessage('##FILE_RECEIVED##');
+      this.#lastFileReceivedAckAt = Date.now();
+      this.#stopMissingAudit();
 
-    try {
-      const blob = new Blob(completedChunks || []);
-      const url = URL.createObjectURL(blob);
-      this.onReviceFile({ url, name: completedFileInfo ? completedFileInfo.name : 'file' });
-    } catch (error) {
-      console.error('Error creating blob:', error);
-    }
+      const completedFileInfo = this.fileInfo ? { ...this.fileInfo } : null;
+      const completedChunks = this.receivedChunks ? [...this.receivedChunks] : null;
+      this.#cleanupTransfer();
+
+      try {
+        const blob = new Blob(completedChunks || []);
+        const url = URL.createObjectURL(blob);
+        this.onReviceFile({ url, name: completedFileInfo ? completedFileInfo.name : 'file' });
+      } catch (error) {
+        console.error('Error creating blob:', error);
+      }
     } finally {
       this.#finalizeInProgress = false;
     }
   }
 
-  async #handleRetryRequest(chunks) {
+  async #handleRetryRequest(requestedChunks) {
+    const chunks = Array.isArray(requestedChunks) && requestedChunks.length > 0 && typeof requestedChunks[0] === 'object'
+      ? expandChunkRanges(requestedChunks)
+      : requestedChunks;
     if (!Array.isArray(chunks) || chunks.length === 0) {
       return;
     }
@@ -1249,7 +1469,7 @@ class XChatUser {
       return;
     }
 
-    console.log(`Received retry request for ${chunks.length} chunks`);
+    console.log('Received retry request for ' + chunks.length + ' chunks');
     const adaptiveWindow = this.#congestionController.onLoss(chunks.length, Math.max(chunks.length, this.#sendWindow * 2));
     if (Number.isFinite(adaptiveWindow)) {
       this.#sendWindow = clamp(Math.round(adaptiveWindow), MIN_SEND_WINDOW, MAX_SEND_WINDOW);
@@ -1285,7 +1505,11 @@ class XChatUser {
       return;
     }
 
-    while (state.inflight.size < this.#sendWindow && state.nextChunkIndex < state.totalChunks) {
+    const writableChannels = this.#getAvailableFileChannels();
+    const burstLimit = Math.max(1, writableChannels.length * 2);
+    let dispatched = 0;
+
+    while (dispatched < burstLimit && state.inflight.size < this.#sendWindow && state.nextChunkIndex < state.totalChunks) {
       while (state.nextChunkIndex < state.totalChunks && state.acked.has(state.nextChunkIndex)) {
         state.nextChunkIndex += 1;
       }
@@ -1303,11 +1527,12 @@ class XChatUser {
       state.inflight.add(chunkIndex);
       state.chunkAttempts.set(chunkIndex, (state.chunkAttempts.get(chunkIndex) || 0) + 1);
       this.#chunkSendTimestamps.set(chunkIndex, this.#nowMs());
+      dispatched += 1;
 
       this.sendChunk(state.file, chunkIndex, state.totalChunks).catch((error) => {
         if (state.retryCount < this.#maxRetries) {
           state.retryCount += 1;
-          console.log(`Retrying chunk ${chunkIndex}, attempt ${state.retryCount}`);
+          console.log('Retrying chunk ' + chunkIndex + ', attempt ' + state.retryCount);
           state.inflight.delete(chunkIndex);
           state.resending.delete(chunkIndex);
           this.#chunkSendTimestamps.delete(chunkIndex);
@@ -1320,6 +1545,10 @@ class XChatUser {
         this.#chunkSendTimestamps.delete(chunkIndex);
         this.#resetActiveSendState(error);
       });
+    }
+
+    if (state.inflight.size < this.#sendWindow && state.nextChunkIndex < state.totalChunks) {
+      this.#scheduleWindowPump();
     }
   }
 
@@ -1426,32 +1655,124 @@ class XChatUser {
   }
 
   async #ensureFileChannelReady() {
-    const fileChannel = this.fileChannel;
-    const controlChannel = this.#getControlChannel();
-
-    if (fileChannel && fileChannel.readyState === 'open') {
-      return fileChannel;
+    const openFileChannels = this.#getAvailableFileChannels();
+    if (openFileChannels.length > 0) {
+      return openFileChannels[0];
     }
 
-    if (fileChannel) {
+    for (const channel of this.fileChannels) {
+      if (!channel) {
+        continue;
+      }
       try {
-        await this.#waitChannelOpen(fileChannel, 1200);
-      } catch (error) {
-        if (controlChannel && controlChannel.readyState === 'open') {
-          return controlChannel;
-        }
-        throw error;
+        await this.#waitChannelOpen(channel, 1200);
+      } catch {
+        // Try the next channel before falling back to control.
       }
     }
 
-    if (fileChannel && fileChannel.readyState === 'open') {
-      return fileChannel;
+    const refreshedOpenChannels = this.#getAvailableFileChannels();
+    if (refreshedOpenChannels.length > 0) {
+      return refreshedOpenChannels[0];
     }
+
+    const controlChannel = this.#getControlChannel();
     if (controlChannel && controlChannel.readyState === 'open') {
       return controlChannel;
     }
 
     throw new Error('Transfer channel is not open');
+  }
+
+  #registerFileChannel(channel) {
+    if (!channel) {
+      return;
+    }
+
+    const existingIndex = this.fileChannels.findIndex(item => item && item.label === channel.label);
+    if (existingIndex >= 0) {
+      this.fileChannels[existingIndex] = channel;
+    } else {
+      this.fileChannels.push(channel);
+    }
+
+    this.fileChannels = this.fileChannels.filter(Boolean)
+      .sort((left, right) => {
+        const leftLabel = left && left.label ? left.label : '';
+        const rightLabel = right && right.label ? right.label : '';
+        return leftLabel.localeCompare(rightLabel, undefined, { numeric: true });
+      });
+    this.fileChannel = this.fileChannels[0] || null;
+  }
+
+  #getAvailableFileChannels() {
+    return this.fileChannels.filter(channel => channel && channel.readyState === 'open');
+  }
+
+  #getFileSendChannel(chunkIndex = 0) {
+    const availableChannels = this.#getAvailableFileChannels();
+    if (availableChannels.length > 0) {
+      const preferredIndex = pickFileChannelIndex(chunkIndex, availableChannels.length);
+      const ordered = availableChannels.slice(preferredIndex).concat(availableChannels.slice(0, preferredIndex));
+      ordered.sort((left, right) => left.bufferedAmount - right.bufferedAmount);
+      return ordered[0];
+    }
+
+    const control = this.#getControlChannel();
+    if (control && control.readyState === 'open') {
+      return control;
+    }
+    return this.fileChannel || control;
+  }
+
+  #clearAckFlushTimer() {
+    if (this.#ackFlushTimer) {
+      clearTimeout(this.#ackFlushTimer);
+      this.#ackFlushTimer = null;
+    }
+  }
+
+  #queueChunkAck(index) {
+    if (!Number.isFinite(index) || index < 0) {
+      return;
+    }
+
+    this.#pendingAckChunks.add(index);
+    if (this.#pendingAckChunks.size >= ACK_BATCH_SIZE) {
+      this.#flushChunkAckQueue().catch((error) => {
+        console.error('Flush chunk ack failed:', error);
+      });
+      return;
+    }
+
+    if (this.#ackFlushTimer) {
+      return;
+    }
+
+    this.#ackFlushTimer = setTimeout(() => {
+      this.#flushChunkAckQueue().catch((error) => {
+        console.error('Delayed chunk ack flush failed:', error);
+      });
+    }, ACK_FLUSH_INTERVAL_MS);
+  }
+
+  async #flushChunkAckQueue(force = false) {
+    if (!force && this.#pendingAckChunks.size === 0) {
+      return;
+    }
+
+    const pending = Array.from(this.#pendingAckChunks.values()).sort((a, b) => a - b);
+    if (pending.length === 0) {
+      this.#clearAckFlushTimer();
+      return;
+    }
+
+    this.#pendingAckChunks.clear();
+    this.#clearAckFlushTimer();
+    await this.sendMessage(JSON.stringify({
+      type: '##CHUNK_ACK##',
+      ranges: collectChunkRanges(pending)
+    }));
   }
 
   #waitChannelOpen(channel, timeoutMs) {
@@ -1468,7 +1789,7 @@ class XChatUser {
 
       const timeout = setTimeout(() => {
         channel.removeEventListener('open', handleOpen);
-        reject(new Error(`DataChannel "${channel.label}" open timeout`));
+        reject(new Error('DataChannel "' + channel.label + '" open timeout'));
       }, timeoutMs);
 
       const handleOpen = () => {
@@ -1483,17 +1804,6 @@ class XChatUser {
 
   #getControlChannel() {
     return this.controlChannel || this.chatChannel;
-  }
-
-  #getFileSendChannel() {
-    if (this.fileChannel && this.fileChannel.readyState === 'open') {
-      return this.fileChannel;
-    }
-    const control = this.#getControlChannel();
-    if (control && control.readyState === 'open') {
-      return control;
-    }
-    return this.fileChannel || control;
   }
 
   #setTransferTimeout() {
@@ -1514,6 +1824,9 @@ class XChatUser {
   #cleanupTransfer() {
     this.#clearTransferTimeout();
     this.#stopMissingAudit();
+    this.#clearAckFlushTimer();
+    this.#pendingAckChunks.clear();
+    this.#receivedChunkPackets.clear();
     this.receivedChunks = null;
     this.receivedSize = 0;
     this.fileInfo = null;
@@ -1540,23 +1853,30 @@ class XChatUser {
       reader.readAsArrayBuffer(chunk);
     });
 
-    const packet = buildChunkPacket({
-      index: chunkIndex,
-      total: totalChunks,
-      payload: buffer
-    });
+    const packets = splitChunkIntoPackets(buffer, this.#packetSize);
 
-    let channel = this.#getFileSendChannel();
-    if (!channel || channel.readyState !== 'open') {
-      await this.#ensureFileChannelReady();
-      channel = this.#getFileSendChannel();
-    }
-    if (!channel || channel.readyState !== 'open') {
-      throw new Error('Transfer channel is not open');
+    for (const packetPart of packets) {
+      let channel = this.#getFileSendChannel(chunkIndex + packetPart.packetIndex);
+      if (!channel || channel.readyState !== 'open') {
+        await this.#ensureFileChannelReady();
+        channel = this.#getFileSendChannel(chunkIndex + packetPart.packetIndex);
+      }
+      if (!channel || channel.readyState !== 'open') {
+        throw new Error('Transfer channel is not open');
+      }
+
+      const packet = buildChunkPacket({
+        index: chunkIndex,
+        total: totalChunks,
+        packetIndex: packetPart.packetIndex,
+        packetTotal: packetPart.packetTotal,
+        payload: packetPart.payload
+      });
+
+      await this.checkBufferedAmount(channel, packet.byteLength || 0);
+      await this.chatChannelSendBuffer(packet, channel);
     }
 
-    await this.checkBufferedAmount(channel, packet.byteLength || 0);
-    await this.chatChannelSendBuffer(packet, channel);
     return buffer.byteLength;
   }
 
