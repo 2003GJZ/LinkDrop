@@ -18,7 +18,7 @@ const DEFAULT_SEND_WINDOW = transferProtocol ? transferProtocol.DEFAULT_SEND_WIN
 const DEFAULT_MAX_BUFFERED_AMOUNT = transferProtocol ? transferProtocol.DEFAULT_MAX_BUFFERED_AMOUNT : 1024 * 1024;
 const DEFAULT_BUFFERED_LOW_THRESHOLD = transferProtocol ? transferProtocol.DEFAULT_BUFFERED_LOW_THRESHOLD : 512 * 1024;
 const MIN_CHUNK_SIZE = 8 * 1024;
-const MAX_CHUNK_SIZE = 64 * 1024;
+const MAX_CHUNK_SIZE = 128 * 1024;
 const MIN_SEND_WINDOW = 8;
 const MAX_SEND_WINDOW = 128;
 const FILE_END_CONFIRM_TIMEOUT_MS = 120000;
@@ -55,15 +55,15 @@ function createChunkPolicy() {
   return {
     resolveChunkSizeByRtt(rttMs) {
       if (rttMs < 10) {
-        return 64 * 1024;
+        return 128 * 1024;
       }
       if (rttMs < 50) {
-        return 64 * 1024;
+        return 96 * 1024;
       }
       if (rttMs < 120) {
-        return 32 * 1024;
+        return 64 * 1024;
       }
-      return 16 * 1024;
+      return 32 * 1024;
     }
   };
 }
@@ -701,15 +701,15 @@ class XChatUser {
 
   #resolveInitialWindowByRtt(rttMs) {
     if (rttMs < 10) {
-      return 32;
+      return 48;
     }
     if (rttMs < 50) {
-      return 24;
+      return 36;
     }
     if (rttMs < 120) {
-      return 16;
+      return 24;
     }
-    return 12;
+    return 16;
   }
 
   #probeRtt(controlChannel, timeoutMs = 3000) {
@@ -1429,22 +1429,18 @@ class XChatUser {
     const fileChannel = this.fileChannel;
     const controlChannel = this.#getControlChannel();
 
-    // Stability first: if control is available, do not block on file channel open.
-    if (controlChannel && controlChannel.readyState === 'open') {
-      return controlChannel;
-    }
-
     if (fileChannel && fileChannel.readyState === 'open') {
       return fileChannel;
     }
 
     if (fileChannel) {
       try {
-        await this.#waitChannelOpen(fileChannel, 3000);
+        await this.#waitChannelOpen(fileChannel, 1200);
       } catch (error) {
-        if (!controlChannel || controlChannel.readyState !== 'open') {
-          throw error;
+        if (controlChannel && controlChannel.readyState === 'open') {
+          return controlChannel;
         }
+        throw error;
       }
     }
 
@@ -1490,14 +1486,14 @@ class XChatUser {
   }
 
   #getFileSendChannel() {
+    if (this.fileChannel && this.fileChannel.readyState === 'open') {
+      return this.fileChannel;
+    }
     const control = this.#getControlChannel();
     if (control && control.readyState === 'open') {
       return control;
     }
-    if (this.fileChannel && this.fileChannel.readyState === 'open') {
-      return this.fileChannel;
-    }
-    return control || this.fileChannel;
+    return this.fileChannel || control;
   }
 
   #setTransferTimeout() {
