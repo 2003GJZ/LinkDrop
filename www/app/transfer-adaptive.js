@@ -1,12 +1,10 @@
-(function (root, factory) {
+﻿(function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory();
     return;
   }
   root.TransferAdaptive = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
-  const KB = 1024;
-
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
   }
@@ -15,15 +13,15 @@
     function resolveChunkSizeByRtt(rttMs) {
       const rtt = Number.isFinite(rttMs) ? rttMs : 80;
       if (rtt < 10) {
-        return 256 * KB;
+        return 256 * 1024;
       }
       if (rtt < 50) {
-        return 128 * KB;
+        return 256 * 1024;
       }
       if (rtt < 120) {
-        return 64 * KB;
+        return 128 * 1024;
       }
-      return 32 * KB;
+      return 64 * 1024;
     }
 
     return {
@@ -33,63 +31,63 @@
 
   function createCongestionController(input) {
     const config = Object.assign({
-      initialWindow: 32,
-      minWindow: 8,
-      maxWindow: 128,
-      sampleWindow: 20
+      initialWindow: 8,
+      minWindow: 4,
+      maxWindow: 64,
+      slowStartThreshold: 24
     }, input || {});
 
     let windowSize = clamp(config.initialWindow, config.minWindow, config.maxWindow);
+    let slowStartThreshold = clamp(
+      config.slowStartThreshold,
+      config.minWindow + 1,
+      config.maxWindow
+    );
     let ackSampleCount = 0;
-    let lossUnits = 0;
-    let sentUnits = 0;
+    let additiveCredits = 0;
     let rttEwma = 0;
+    let phase = windowSize < slowStartThreshold ? 'slow-start' : 'congestion-avoidance';
 
-    function maybeRecalculateWindow() {
-      if (sentUnits < config.sampleWindow) {
-        return;
-      }
-
-      const lossRate = sentUnits > 0 ? (lossUnits / sentUnits) : 0;
-
-      if (lossRate > 0.03) {
-        windowSize = Math.floor(windowSize * 0.7);
-      } else if (lossRate < 0.01) {
-        const growBy = rttEwma > 0 && rttEwma < 40 ? 4 : 2;
-        windowSize += growBy;
-      } else if (lossRate < 0.02) {
-        windowSize += 1;
-      }
-
-      windowSize = clamp(windowSize, config.minWindow, config.maxWindow);
-      ackSampleCount = 0;
-      lossUnits = 0;
-      sentUnits = 0;
+    function syncPhase() {
+      phase = windowSize < slowStartThreshold ? 'slow-start' : 'congestion-avoidance';
     }
 
     function onAck(data) {
+      const ackedCount = Math.max(1, Number(data && data.ackedCount) || 1);
       const rtt = data && Number.isFinite(data.rttMs) ? data.rttMs : 0;
-      ackSampleCount += 1;
-      sentUnits += 1;
+      ackSampleCount += ackedCount;
 
       if (rtt > 0) {
         rttEwma = rttEwma <= 0 ? rtt : (rttEwma * 0.8 + rtt * 0.2);
       }
 
-      maybeRecalculateWindow();
+      if (windowSize < slowStartThreshold) {
+        windowSize = clamp(windowSize + ackedCount, config.minWindow, config.maxWindow);
+      } else {
+        additiveCredits += ackedCount;
+        while (additiveCredits >= windowSize) {
+          additiveCredits -= windowSize;
+          windowSize = clamp(windowSize + 1, config.minWindow, config.maxWindow);
+        }
+      }
+
+      syncPhase();
       return windowSize;
     }
 
     function onLoss(lossCount, sentCount) {
       const safeLoss = Math.max(0, Number(lossCount) || 0);
       const safeSent = Math.max(safeLoss, Number(sentCount) || 0);
-      if (safeSent <= 0) {
+      if (safeSent <= 0 || safeLoss <= 0) {
         return windowSize;
       }
 
-      lossUnits += safeLoss;
-      sentUnits += safeSent;
-      maybeRecalculateWindow();
+      const lossRate = safeLoss / safeSent;
+      const factor = lossRate > 0.25 ? 0.5 : 0.7;
+      slowStartThreshold = clamp(Math.floor(windowSize * factor), config.minWindow + 1, config.maxWindow);
+      windowSize = clamp(Math.floor(windowSize * factor), config.minWindow, config.maxWindow);
+      additiveCredits = 0;
+      syncPhase();
       return windowSize;
     }
 
@@ -100,8 +98,10 @@
     function getStats() {
       return {
         windowSize,
+        slowStartThreshold,
         rttEwma,
-        pendingAckSampleCount: ackSampleCount
+        pendingAckSampleCount: ackSampleCount,
+        phase
       };
     }
 

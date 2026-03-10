@@ -1,10 +1,11 @@
-const tests = [
+﻿const tests = [
   require('./room-routing.test'),
   require('./data-public-room.test'),
   require('./peer-state.test'),
   require('./network-health.test'),
   require('./transfer-protocol.test'),
-  require('./transfer-adaptive.test')
+  require('./transfer-adaptive.test'),
+  require('./xchatuser-architecture.test')
 ];
 
 let passed = 0;
