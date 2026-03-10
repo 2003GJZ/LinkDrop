@@ -5,27 +5,90 @@
   }
   root.TransferAdaptive = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
+  const KB = 1024;
+  const MB = 1024 * KB;
+  const GB = 1024 * MB;
+
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
   }
 
-  function createChunkPolicy() {
-    function resolveChunkSizeByRtt(rttMs) {
-      const rtt = Number.isFinite(rttMs) ? rttMs : 80;
-      if (rtt < 10) {
-        return 256 * 1024;
-      }
-      if (rtt < 50) {
-        return 256 * 1024;
-      }
-      if (rtt < 120) {
-        return 128 * 1024;
-      }
-      return 64 * 1024;
+  function normalizeTransferInput(rttInput, fileSizeInput) {
+    if (rttInput && typeof rttInput === 'object') {
+      return {
+        rttMs: Number.isFinite(rttInput.rttMs) ? rttInput.rttMs : 80,
+        fileSizeBytes: Number.isFinite(rttInput.fileSizeBytes) ? rttInput.fileSizeBytes : 0
+      };
     }
 
     return {
-      resolveChunkSizeByRtt
+      rttMs: Number.isFinite(rttInput) ? rttInput : 80,
+      fileSizeBytes: Number.isFinite(fileSizeInput) ? fileSizeInput : 0
+    };
+  }
+
+  function resolveChunkSizeProfile(rttInput, fileSizeInput) {
+    const input = normalizeTransferInput(rttInput, fileSizeInput);
+    let chunkSize = 64 * KB;
+
+    if (input.rttMs < 10) {
+      chunkSize = 64 * KB;
+    } else if (input.rttMs < 120) {
+      chunkSize = 128 * KB;
+    }
+
+    if (input.fileSizeBytes >= 2 * GB) {
+      chunkSize = Math.max(chunkSize, 256 * KB);
+    } else if (input.fileSizeBytes >= 512 * MB) {
+      chunkSize = Math.max(chunkSize, 128 * KB);
+    }
+
+    return chunkSize;
+  }
+
+  function resolvePacketSizeProfile(rttInput, chunkSize) {
+    const input = normalizeTransferInput(rttInput, 0);
+    const safeChunkSize = Math.max(16 * KB, Math.floor(Number(chunkSize) || 0));
+
+    if (input.rttMs < 50) {
+      return Math.min(64 * KB, safeChunkSize);
+    }
+    if (input.rttMs < 120) {
+      return Math.min(32 * KB, safeChunkSize);
+    }
+    return Math.min(16 * KB, safeChunkSize);
+  }
+
+  function resolveTargetInflightBytes(rttMs) {
+    if (rttMs < 50) {
+      return 2 * MB;
+    }
+    if (rttMs < 120) {
+      return 1536 * KB;
+    }
+    return 1 * MB;
+  }
+
+  function createChunkPolicy() {
+    function resolveChunkSizeByRtt(rttInput, fileSizeInput) {
+      return resolveChunkSizeProfile(rttInput, fileSizeInput);
+    }
+
+    function resolvePacketSizeByRtt(rttInput, chunkSize) {
+      return resolvePacketSizeProfile(rttInput, chunkSize);
+    }
+
+    function resolveInitialWindowByRtt(rttInput, chunkSize, fileSizeInput) {
+      const input = normalizeTransferInput(rttInput, fileSizeInput);
+      const resolvedChunkSize = Math.max(16 * KB, Math.floor(Number(chunkSize) || resolveChunkSizeProfile(input)));
+      const targetInflightBytes = resolveTargetInflightBytes(input.rttMs);
+      return clamp(Math.round(targetInflightBytes / resolvedChunkSize), 4, 32);
+    }
+
+    return {
+      resolveChunkSizeByRtt,
+      resolvePacketSizeByRtt,
+      resolveInitialWindowByRtt
     };
   }
 

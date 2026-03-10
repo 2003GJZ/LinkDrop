@@ -3,10 +3,21 @@ const adaptive = require('../www/app/transfer-adaptive');
 
 module.exports = function runTransferAdaptiveTests() {
   const chunkPolicy = adaptive.createChunkPolicy();
-  assert.strictEqual(chunkPolicy.resolveChunkSizeByRtt(5), 256 * 1024);
-  assert.strictEqual(chunkPolicy.resolveChunkSizeByRtt(25), 256 * 1024);
-  assert.strictEqual(chunkPolicy.resolveChunkSizeByRtt(80), 128 * 1024);
-  assert.strictEqual(chunkPolicy.resolveChunkSizeByRtt(180), 64 * 1024);
+  assert.strictEqual(chunkPolicy.resolveChunkSizeByRtt(5, 32 * 1024 * 1024), 64 * 1024);
+  assert.strictEqual(chunkPolicy.resolveChunkSizeByRtt(5, 5 * 1024 * 1024 * 1024), 256 * 1024);
+  assert.strictEqual(chunkPolicy.resolveChunkSizeByRtt(25, 32 * 1024 * 1024), 128 * 1024);
+  assert.strictEqual(chunkPolicy.resolveChunkSizeByRtt(80, 700 * 1024 * 1024), 128 * 1024);
+  assert.strictEqual(chunkPolicy.resolveChunkSizeByRtt(180, 64 * 1024 * 1024), 64 * 1024);
+  assert.strictEqual(chunkPolicy.resolvePacketSizeByRtt(5, 64 * 1024), 64 * 1024);
+  assert.strictEqual(chunkPolicy.resolvePacketSizeByRtt(5, 256 * 1024), 64 * 1024);
+  assert.strictEqual(chunkPolicy.resolvePacketSizeByRtt(25, 128 * 1024), 64 * 1024);
+  assert.strictEqual(chunkPolicy.resolvePacketSizeByRtt(80, 128 * 1024), 32 * 1024);
+  assert.strictEqual(chunkPolicy.resolvePacketSizeByRtt(180, 64 * 1024), 16 * 1024);
+  assert.strictEqual(chunkPolicy.resolveInitialWindowByRtt(5, 64 * 1024), 32);
+  assert.strictEqual(chunkPolicy.resolveInitialWindowByRtt(5, 256 * 1024), 8);
+  assert.strictEqual(chunkPolicy.resolveInitialWindowByRtt(25, 128 * 1024), 16);
+  assert.strictEqual(chunkPolicy.resolveInitialWindowByRtt(80, 128 * 1024), 12);
+  assert.strictEqual(chunkPolicy.resolveInitialWindowByRtt(180, 64 * 1024), 16);
 
   const controller = adaptive.createCongestionController({
     initialWindow: 4,

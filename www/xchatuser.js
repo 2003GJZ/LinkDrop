@@ -56,17 +56,39 @@ function createChunkPolicy() {
   }
 
   return {
-    resolveChunkSizeByRtt(rttMs) {
-      if (rttMs < 10) {
-        return 256 * 1024;
+    resolveChunkSizeByRtt(rttMs, fileSizeBytes) {
+      const safeRtt = Number.isFinite(rttMs) ? rttMs : 80;
+      const safeFileSize = Number.isFinite(fileSizeBytes) ? fileSizeBytes : 0;
+      let chunkSize = safeRtt < 10 ? 64 * 1024 : 128 * 1024;
+      if (safeRtt >= 120) {
+        chunkSize = 64 * 1024;
       }
-      if (rttMs < 50) {
-        return 256 * 1024;
+      if (safeFileSize >= 2 * 1024 * 1024 * 1024) {
+        chunkSize = Math.max(chunkSize, 256 * 1024);
+      } else if (safeFileSize >= 512 * 1024 * 1024) {
+        chunkSize = Math.max(chunkSize, 128 * 1024);
       }
-      if (rttMs < 120) {
-        return 128 * 1024;
+      return chunkSize;
+    },
+    resolvePacketSizeByRtt(rttMs, chunkSize) {
+      const safeRtt = Number.isFinite(rttMs) ? rttMs : 80;
+      const safeChunkSize = Math.max(16 * 1024, Math.floor(Number(chunkSize) || 0));
+      if (safeRtt < 50) {
+        return Math.min(64 * 1024, safeChunkSize);
       }
-      return 64 * 1024;
+      if (safeRtt < 120) {
+        return Math.min(32 * 1024, safeChunkSize);
+      }
+      return Math.min(16 * 1024, safeChunkSize);
+    },
+    resolveInitialWindowByRtt(rttMs, chunkSize, fileSizeBytes) {
+      const safeRtt = Number.isFinite(rttMs) ? rttMs : 80;
+      const resolvedChunkSize = Math.max(
+        16 * 1024,
+        Math.floor(Number(chunkSize) || this.resolveChunkSizeByRtt(safeRtt, fileSizeBytes))
+      );
+      const targetInflightBytes = safeRtt < 50 ? 2 * 1024 * 1024 : (safeRtt < 120 ? 1536 * 1024 : 1024 * 1024);
+      return clamp(Math.round(targetInflightBytes / resolvedChunkSize), MIN_SEND_WINDOW, 32);
     }
   };
 }
@@ -701,9 +723,9 @@ class XChatUser {
       }
 
       this.#lastRttMs = measuredRttMs;
-      this.#chunkSize = this.#resolveAdaptiveChunkSize(measuredRttMs);
-      this.#packetSize = Math.min(DEFAULT_PACKET_SIZE, this.#chunkSize);
-      const initialWindow = this.#resolveInitialWindowByRtt(measuredRttMs);
+      this.#chunkSize = this.#resolveAdaptiveChunkSize(measuredRttMs, file.size);
+      this.#packetSize = this.#resolveAdaptivePacketSize(measuredRttMs, this.#chunkSize);
+      const initialWindow = this.#resolveInitialWindowByRtt(measuredRttMs, this.#chunkSize, file.size);
       this.#congestionController = createCongestionController(initialWindow);
       this.#sendWindow = this.#congestionController.getWindow();
 
@@ -836,22 +858,28 @@ class XChatUser {
     return clamp(Math.round(value), MIN_CHUNK_SIZE, MAX_CHUNK_SIZE);
   }
 
-  #resolveAdaptiveChunkSize(rttMs) {
-    const resolved = this.#chunkPolicy.resolveChunkSizeByRtt(Number.isFinite(rttMs) ? rttMs : this.#lastRttMs);
+  #resolveAdaptiveChunkSize(rttMs, fileSizeBytes = 0) {
+    const safeRtt = Number.isFinite(rttMs) ? rttMs : this.#lastRttMs;
+    const resolved = this.#chunkPolicy.resolveChunkSizeByRtt(safeRtt, fileSizeBytes);
     return this.#normalizeChunkSize(resolved) || DEFAULT_CHUNK_SIZE;
   }
 
-  #resolveInitialWindowByRtt(rttMs) {
-    if (rttMs < 10) {
-      return 12;
+  #resolveAdaptivePacketSize(rttMs, chunkSize = this.#chunkSize) {
+    const safeRtt = Number.isFinite(rttMs) ? rttMs : this.#lastRttMs;
+    const resolved = this.#chunkPolicy.resolvePacketSizeByRtt(safeRtt, chunkSize);
+    return this.#normalizeChunkSize(Math.min(chunkSize, resolved)) || Math.min(DEFAULT_PACKET_SIZE, chunkSize);
+  }
+
+  #resolveInitialWindowByRtt(rttMs, chunkSize = this.#chunkSize, fileSizeBytes = 0) {
+    const safeRtt = Number.isFinite(rttMs) ? rttMs : this.#lastRttMs;
+    const resolvedChunkSize = this.#normalizeChunkSize(chunkSize) || this.#resolveAdaptiveChunkSize(safeRtt, fileSizeBytes);
+    if (this.#chunkPolicy && typeof this.#chunkPolicy.resolveInitialWindowByRtt === 'function') {
+      const resolved = this.#chunkPolicy.resolveInitialWindowByRtt(safeRtt, resolvedChunkSize, fileSizeBytes);
+      return clamp(Math.round(resolved), MIN_SEND_WINDOW, 32);
     }
-    if (rttMs < 50) {
-      return 8;
-    }
-    if (rttMs < 120) {
-      return 6;
-    }
-    return 4;
+
+    const targetInflightBytes = safeRtt < 50 ? 2 * 1024 * 1024 : (safeRtt < 120 ? 1536 * 1024 : 1024 * 1024);
+    return clamp(Math.round(targetInflightBytes / resolvedChunkSize), MIN_SEND_WINDOW, 32);
   }
 
   #probeRtt(controlChannel, timeoutMs = 3000) {
@@ -1903,3 +1931,5 @@ class XChatUser {
     }
   }
 }
+
+
