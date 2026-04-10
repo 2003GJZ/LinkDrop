@@ -151,7 +151,7 @@
             </div>
             <div class="message-content">
               <div class="message-header"><span class="message-user">{{ msg.userName }}</span><span class="message-time">{{ msg.time }}</span></div>
-              <div v-if="msg.type === 'text'" class="message-text" v-html="msg.content"></div>
+              <div v-if="msg.type === 'text' || msg.type === 'system'" class="message-text" v-html="msg.content"></div>
               <div v-else-if="msg.type === 'file'" class="message-file">
                 <a :href="msg.fileUrl" :download="msg.fileName" class="file-link">
                   <svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z"/></svg>
@@ -159,6 +159,16 @@
                 </a>
               </div>
               <div v-else-if="msg.type === 'image'" class="message-image"><img :src="msg.fileUrl" :alt="msg.fileName" @click="previewImage(msg.fileUrl, msg.fileName)" loading="lazy"></div>
+              <div class="message-actions">
+                <button
+                  @click="copyMessage(msg)"
+                  class="message-copy-btn"
+                  :title="msg.type === 'image' ? '复制图片' : '复制消息'"
+                >
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1M19,5H8A2,2 0 0,0 6,7V21A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M19,21H8V7H19V21Z"/></svg>
+                  <span>{{ copiedMessageId === msg.id ? '已复制' : '复制' }}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -195,7 +205,14 @@
             </div>
             <input type="file" ref="fileInput" @change="handleFileSelect" style="display:none">
           </div>
-          <textarea v-model="messageInput" @keydown.enter.exact.prevent="sendMessage" placeholder="输入消息... (Enter 发送)" class="message-input" :disabled="connectionStatus !== 'connected'"></textarea>
+          <textarea
+            v-model="messageInput"
+            @keydown.enter.exact.prevent="sendMessage"
+            @paste="handleMessagePaste"
+            placeholder="输入消息... (Enter 发送，支持直接粘贴图片)"
+            class="message-input"
+            :disabled="connectionStatus !== 'connected'"
+          ></textarea>
           <button @click="sendMessage" class="btn-send" :disabled="!messageInput.trim() || connectionStatus !== 'connected'">
             <svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M2,21L23,12L2,3V10L17,12L2,14V21Z"/></svg>
           </button>

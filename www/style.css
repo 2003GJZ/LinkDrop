@@ -424,6 +424,12 @@ body {
   align-items: flex-end;
 }
 
+.message-item.system .message-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
 .message-header {
   display: flex;
   align-items: center;
@@ -523,6 +529,40 @@ body {
 .message-image img:hover {
   transform: scale(1.02);
   box-shadow: var(--shadow-lg);
+}
+
+.message-actions {
+  display: flex;
+  margin-top: 0.5rem;
+}
+
+.message-item.is-me .message-actions {
+  justify-content: flex-end;
+}
+
+.message-item.system .message-actions {
+  justify-content: center;
+}
+
+.message-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  box-shadow: var(--shadow-sm);
+}
+
+.message-copy-btn:hover {
+  color: var(--primary-color);
+  border-color: rgba(90, 124, 242, 0.3);
+  transform: translateY(-1px);
 }
 
 /* ==================== 输入区域 ==================== */

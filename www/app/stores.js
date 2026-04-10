@@ -540,6 +540,7 @@
           type: 'system',
           userName: '系统',
           content: this.escapeHtml(content),
+          rawContent: String(content || ''),
           time: this.formatTime(new Date()),
           isMe: false
         });
@@ -566,6 +567,7 @@
           type: 'text',
           userName: userId === userStore.me.id ? '我' : (nickname || userId),
           content: msg,
+          rawContent: String(content || ''),
           time: this.formatTime(new Date()),
           isMe: userId === userStore.me.id
         });

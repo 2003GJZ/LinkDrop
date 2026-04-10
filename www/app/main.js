@@ -45,6 +45,8 @@
       const shareQrLoading = ref(false);
       const activeFileTransfer = ref(null);
       const transferControl = ref(null);
+      const copiedMessageId = ref('');
+      let copiedMessageTimer = null;
       let userStateTimer = null;
       let speedTimer = null;
       let outsideClickHandler = null;
@@ -267,6 +269,9 @@
         if (speedTimer) {
           clearInterval(speedTimer);
         }
+        if (copiedMessageTimer) {
+          clearTimeout(copiedMessageTimer);
+        }
         if (outsideClickHandler) {
           document.removeEventListener('click', outsideClickHandler);
         }
@@ -464,6 +469,206 @@
           });
         });
         messageInput.value = '';
+      }
+
+      function setCopiedMessageState(messageId) {
+        copiedMessageId.value = messageId || '';
+        if (copiedMessageTimer) {
+          clearTimeout(copiedMessageTimer);
+        }
+        copiedMessageTimer = setTimeout(() => {
+          copiedMessageId.value = '';
+          copiedMessageTimer = null;
+        }, 1500);
+      }
+
+      function fallbackCopyText(text) {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', 'readonly');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        textarea.style.pointerEvents = 'none';
+        document.body.appendChild(textarea);
+        textarea.select();
+        const success = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        if (!success) {
+          throw new Error('copy failed');
+        }
+      }
+
+      function getMessageCopyText(message) {
+        if (!message) {
+          return '';
+        }
+        if (typeof message.rawContent === 'string' && message.rawContent) {
+          return message.rawContent;
+        }
+        if (message.type === 'file' || message.type === 'image') {
+          return message.fileName || '';
+        }
+        if (typeof message.content === 'string') {
+          const container = document.createElement('div');
+          container.innerHTML = message.content;
+          return (container.textContent || container.innerText || '').trim();
+        }
+        return '';
+      }
+
+      async function fetchMessageBlob(message) {
+        if (!message || !message.fileUrl) {
+          throw new Error('未找到可复制内容');
+        }
+        const response = await fetch(message.fileUrl);
+        if (!response.ok) {
+          throw new Error('读取文件失败');
+        }
+        return response.blob();
+      }
+
+      function loadImageElement(url) {
+        return new Promise((resolve, reject) => {
+          const image = new Image();
+          image.onload = () => resolve(image);
+          image.onerror = () => reject(new Error('图片加载失败'));
+          image.src = url;
+        });
+      }
+
+      async function normalizeImageClipboardBlob(blob, imageUrl) {
+        if (blob && blob.type === 'image/png') {
+          return blob;
+        }
+        const image = await loadImageElement(imageUrl);
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth || image.width || 1;
+        canvas.height = image.naturalHeight || image.height || 1;
+        const context = canvas.getContext('2d');
+        if (!context) {
+          return blob;
+        }
+        context.drawImage(image, 0, 0);
+        return new Promise((resolve, reject) => {
+          canvas.toBlob((canvasBlob) => {
+            if (!canvasBlob) {
+              reject(new Error('图片转换失败'));
+              return;
+            }
+            resolve(canvasBlob);
+          }, 'image/png');
+        });
+      }
+
+      async function writeTextToClipboard(text) {
+        if (!text) {
+          throw new Error('没有可复制的文字');
+        }
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text);
+          return;
+        }
+        fallbackCopyText(text);
+      }
+
+      async function writeImageToClipboard(message) {
+        if (!(navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof window.ClipboardItem === 'function')) {
+          throw new Error('当前浏览器不支持直接复制图片');
+        }
+        const sourceBlob = await fetchMessageBlob(message);
+        const clipboardBlob = await normalizeImageClipboardBlob(sourceBlob, message.fileUrl);
+        await navigator.clipboard.write([
+          new window.ClipboardItem({
+            [clipboardBlob.type || 'image/png']: clipboardBlob
+          })
+        ]);
+      }
+
+      async function copyMessage(message) {
+        if (!message) {
+          return;
+        }
+        try {
+          if (message.type === 'image') {
+            await writeImageToClipboard(message);
+          } else {
+            await writeTextToClipboard(getMessageCopyText(message));
+          }
+          setCopiedMessageState(message.id);
+          chatStore.showToast({
+            type: 'success',
+            message: message.type === 'image' ? '图片已复制' : '内容已复制'
+          });
+        } catch (error) {
+          const fallbackText = getMessageCopyText(message);
+          if (message.type !== 'image' && fallbackText) {
+            try {
+              await writeTextToClipboard(fallbackText);
+              setCopiedMessageState(message.id);
+              chatStore.showToast({ type: 'success', message: '内容已复制' });
+              return;
+            } catch (fallbackError) {
+            }
+          }
+          chatStore.showToast({
+            type: 'warning',
+            message: error && error.message ? error.message : '复制失败，请手动复制'
+          });
+        }
+      }
+
+      function buildPastedImageFile(file) {
+        const sourceFile = file instanceof File ? file : null;
+        const sourceBlob = sourceFile || file;
+        if (!sourceBlob) {
+          return null;
+        }
+        const mimeType = sourceBlob.type || 'image/png';
+        const extension = mimeType.split('/')[1] || 'png';
+        const safeExtension = extension.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png';
+        const timestamp = new Date();
+        const pad = (value) => String(value).padStart(2, '0');
+        const fileName = sourceFile && sourceFile.name
+          ? sourceFile.name
+          : `paste-image-${timestamp.getFullYear()}${pad(timestamp.getMonth() + 1)}${pad(timestamp.getDate())}-${pad(timestamp.getHours())}${pad(timestamp.getMinutes())}${pad(timestamp.getSeconds())}.${safeExtension}`;
+        try {
+          return new File([sourceBlob], fileName, {
+            type: mimeType,
+            lastModified: Date.now()
+          });
+        } catch (error) {
+          sourceBlob.name = fileName;
+          sourceBlob.lastModified = Date.now();
+          return sourceBlob;
+        }
+      }
+
+      async function handleMessagePaste(event) {
+        const clipboardData = event && event.clipboardData;
+        const items = clipboardData && clipboardData.items ? Array.from(clipboardData.items) : [];
+        const imageItem = items.find((item) => item && item.kind === 'file' && /^image\//i.test(item.type || ''));
+        if (!imageItem) {
+          return;
+        }
+        event.preventDefault();
+        if (connectionStatus.value !== 'connected') {
+          chatStore.showToast({ type: 'warning', message: '连接成功后才可以粘贴发送图片' });
+          return;
+        }
+        const imageFile = imageItem.getAsFile ? imageItem.getAsFile() : null;
+        const pastedFile = buildPastedImageFile(imageFile);
+        if (!pastedFile) {
+          chatStore.showToast({ type: 'warning', message: '未读取到可发送的图片' });
+          return;
+        }
+        try {
+          await handleFileUpload(pastedFile);
+        } catch (error) {
+          chatStore.showToast({
+            type: 'error',
+            message: error && error.message ? error.message : '粘贴图片发送失败'
+          });
+        }
       }
 
       function selectFile() {
@@ -1212,6 +1417,9 @@
         joinRoom,
         togglePublicRoomManager,
         sendMessage,
+        handleMessagePaste,
+        copyMessage,
+        copiedMessageId,
         selectFile,
         handleFileSelect,
         cancelFileTargetSelection,
