@@ -12,7 +12,7 @@
   <script src="./app/transfer-protocol.js?v=36"></script>
   <script src="./app/transfer-adaptive.js?v=38"></script>
   <script src="./xchatuser.js?v=44"></script>
-  <link rel="stylesheet" href="./style-light.css?v=38">
+  <link rel="stylesheet" href="./style-light.css?v=46">
 </head>
 <body>
   <div id="app">
@@ -45,7 +45,7 @@
       </div>
     </transition-group>
 
-    <div ref="networkWidgetRef" class="network-widget" @click.stop>
+    <div v-if="!showAnnotationModal" ref="networkWidgetRef" class="network-widget" @click.stop>
       <button class="network-mini" @click="toggleNetworkPanel" title="网络诊断">
         <span :class="['diag-dot', healthClass(networkHealth.lanDirect)]"></span>
         <span :class="['diag-dot', healthClass(networkHealth.natTraversal)]"></span>
@@ -241,12 +241,8 @@
     </div>
 
     <transition name="modal">
-      <div v-if="showAnnotationModal" class="modal-overlay" @click.self="closeAnnotationModal">
+      <div v-if="showAnnotationModal" class="modal-overlay annotation-modal-overlay" @click.self="closeAnnotationModal">
         <div class="modal-content annotation-modal">
-          <div class="modal-header">
-            <h3>图片标注</h3>
-            <button @click="closeAnnotationModal" class="modal-close"><svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/></svg></button>
-          </div>
           <div class="modal-body annotation-body">
             <div class="annotation-toolbar">
               <div class="annotation-tool-group">
@@ -265,28 +261,50 @@
                   <span class="annotation-color-dot" :style="{ backgroundColor: color }"></span>
                 </button>
               </div>
+              <div class="annotation-tool-group annotation-zoom-group">
+                <button @click="zoomAnnotationOut" class="btn-secondary btn-sm" :disabled="!annotationHasBaseImage">-</button>
+                <button @click="resetAnnotationZoom" class="btn-secondary btn-sm" :disabled="!annotationHasBaseImage">{{ annotationZoomText }}</button>
+                <button @click="zoomAnnotationIn" class="btn-secondary btn-sm" :disabled="!annotationHasBaseImage">+</button>
+                <button @click="fitAnnotationToViewport" class="btn-secondary btn-sm" :disabled="!annotationHasBaseImage">适应窗口</button>
+              </div>
               <div class="annotation-tool-group annotation-tool-group-right">
                 <button @click="undoAnnotation" class="btn-secondary btn-sm" :disabled="!annotationCanUndo">撤销</button>
                 <button @click="clearAnnotations" class="btn-secondary btn-sm" :disabled="!annotationCanUndo">清空</button>
+                <button @click="copyAnnotatedImage" class="btn-secondary btn-sm" :disabled="!annotationHasBaseImage">复制</button>
+                <button @click="closeAnnotationModal" class="btn-secondary btn-sm">取消</button>
+                <button @click="sendAnnotatedImage" class="btn-primary btn-sm" :disabled="!annotationHasBaseImage">发送</button>
               </div>
             </div>
-            <div class="annotation-tip">文字工具点击图片后输入内容；页面内可用快捷键 Ctrl/Cmd + Shift + S 发起截图。</div>
-            <div class="annotation-canvas-wrap">
-              <canvas
-                ref="annotationCanvasRef"
-                class="annotation-canvas"
-                @pointerdown="handleAnnotationPointerDown"
-                @pointermove="handleAnnotationPointerMove"
-                @pointerup="handleAnnotationPointerUp"
-                @pointercancel="handleAnnotationPointerUp"
-              ></canvas>
+            <div ref="annotationCanvasWrapRef" class="annotation-canvas-wrap">
+              <div class="annotation-stage" :style="annotationStageStyle">
+                <canvas
+                  ref="annotationCanvasRef"
+                  class="annotation-canvas"
+                  :style="annotationCanvasStyle"
+                  @pointerdown="handleAnnotationPointerDown"
+                  @pointermove="handleAnnotationPointerMove"
+                  @pointerup="handleAnnotationPointerUp"
+                  @pointercancel="handleAnnotationPointerUp"
+                ></canvas>
+                <textarea
+                  v-if="annotationTextEditor"
+                  ref="annotationTextInputRef"
+                  v-model="annotationTextValue"
+                  class="annotation-text-editor"
+                  rows="1"
+                  spellcheck="false"
+                  placeholder="输入文字"
+                  :style="annotationTextEditorStyle"
+                  @input="resizeAnnotationTextEditor"
+                  @keydown="handleAnnotationTextKeydown"
+                  @click.stop
+                  @pointerdown.stop
+                  @compositionstart="handleAnnotationTextCompositionStart"
+                  @compositionend="handleAnnotationTextCompositionEnd"
+                  @blur="commitAnnotationText"
+                ></textarea>
+              </div>
             </div>
-          </div>
-          <div class="modal-footer annotation-footer">
-            <div class="annotation-status">{{ annotationStatusText }}</div>
-            <button @click="copyAnnotatedImage" class="btn-secondary" :disabled="!annotationHasBaseImage">复制</button>
-            <button @click="closeAnnotationModal" class="btn-secondary">取消</button>
-            <button @click="sendAnnotatedImage" class="btn-primary" :disabled="!annotationHasBaseImage">发送</button>
           </div>
         </div>
       </div>
@@ -489,6 +507,6 @@
   <script src="./app/peer-state.js?v=35"></script>
   <script src="./app/network-health.js?v=35"></script>
   <script src="./app/stores.js?v=38"></script>
-  <script src="./app/main.js?v=40"></script>
+  <script src="./app/main.js?v=46"></script>
 </body>
 </html>
