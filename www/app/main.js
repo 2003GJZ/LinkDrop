@@ -45,11 +45,25 @@
       const shareQrLoading = ref(false);
       const activeFileTransfer = ref(null);
       const transferControl = ref(null);
+      const showAnnotationModal = ref(false);
+      const annotationCanvasRef = ref(null);
+      const annotationBaseImage = ref(null);
+      const annotationSourceUrl = ref('');
+      const annotationSourceName = ref('');
+      const annotationTool = ref('rect');
+      const annotationColor = ref('#ff4d4f');
+      const annotationAnnotations = ref([]);
+      const annotationDraft = ref(null);
+      const annotationPointerStart = ref(null);
+      const annotationDrawing = ref(false);
+      const capturingScreenshot = ref(false);
       const copiedMessageId = ref('');
+      const annotationColorOptions = ['#ff4d4f', '#fa8c16', '#fadb14', '#52c41a', '#1677ff', '#722ed1'];
       let copiedMessageTimer = null;
       let userStateTimer = null;
       let speedTimer = null;
       let outsideClickHandler = null;
+      let keydownHandler = null;
 
       const currentMode = computed(() => appStore.currentMode);
       const connectionStatus = computed(() => appStore.connectionStatus);
@@ -134,6 +148,11 @@
       ));
       const pendingUploadFileName = computed(() => (
         pendingUploadFile.value ? pendingUploadFile.value.name : ''
+      ));
+      const annotationHasBaseImage = computed(() => Boolean(annotationBaseImage.value));
+      const annotationCanUndo = computed(() => annotationAnnotations.value.length > 0);
+      const annotationStatusText = computed(() => (
+        annotationSourceName.value ? `当前图片：${annotationSourceName.value}` : '未载入图片'
       ));
       const isWeChatBrowser = computed(() => /micromessenger/i.test(navigator.userAgent || ''));
       const isQQBrowser = computed(() => /(mqqbrowser| qq\/)/i.test((navigator.userAgent || '').toLowerCase()));
@@ -260,6 +279,10 @@
           }
         };
         document.addEventListener('click', outsideClickHandler);
+        keydownHandler = (event) => {
+          handleGlobalKeydown(event);
+        };
+        document.addEventListener('keydown', keydownHandler);
       });
 
       onBeforeUnmount(() => {
@@ -275,6 +298,10 @@
         if (outsideClickHandler) {
           document.removeEventListener('click', outsideClickHandler);
         }
+        if (keydownHandler) {
+          document.removeEventListener('keydown', keydownHandler);
+        }
+        resetAnnotationEditorState(true);
         appStore.cleanup();
       });
 
@@ -651,10 +678,6 @@
           return;
         }
         event.preventDefault();
-        if (connectionStatus.value !== 'connected') {
-          chatStore.showToast({ type: 'warning', message: '连接成功后才可以粘贴发送图片' });
-          return;
-        }
         const imageFile = imageItem.getAsFile ? imageItem.getAsFile() : null;
         const pastedFile = buildPastedImageFile(imageFile);
         if (!pastedFile) {
@@ -662,11 +685,11 @@
           return;
         }
         try {
-          await handleFileUpload(pastedFile);
+          await openAnnotationEditorFromFile(pastedFile);
         } catch (error) {
           chatStore.showToast({
             type: 'error',
-            message: error && error.message ? error.message : '粘贴图片发送失败'
+            message: error && error.message ? error.message : '打开图片标注失败'
           });
         }
       }
@@ -1057,6 +1080,446 @@
         return `${speed.toFixed(0)} B/s`;
       }
 
+      function createTimestampToken() {
+        const now = new Date();
+        const pad = (value) => String(value).padStart(2, '0');
+        return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      }
+
+      function isImageFile(file) {
+        if (!file) {
+          return false;
+        }
+        return /^image\//i.test(file.type || '') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name || '');
+      }
+
+      function revokeAnnotationSourceUrl() {
+        const url = annotationSourceUrl.value;
+        if (url && url.startsWith('blob:')) {
+          URL.revokeObjectURL(url);
+        }
+        annotationSourceUrl.value = '';
+      }
+
+      function resetAnnotationEditorState(revokeUrl = true) {
+        annotationBaseImage.value = null;
+        annotationSourceName.value = '';
+        annotationAnnotations.value = [];
+        annotationDraft.value = null;
+        annotationPointerStart.value = null;
+        annotationDrawing.value = false;
+        annotationTool.value = 'rect';
+        annotationColor.value = annotationColorOptions[0];
+        if (revokeUrl) {
+          revokeAnnotationSourceUrl();
+        }
+        const canvas = annotationCanvasRef.value;
+        if (canvas) {
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+          }
+        }
+      }
+
+      function closeAnnotationModal() {
+        showAnnotationModal.value = false;
+        resetAnnotationEditorState(true);
+      }
+
+      function getAnnotationCanvasSize() {
+        const base = annotationBaseImage.value;
+        if (!base) {
+          return { width: 0, height: 0 };
+        }
+        return {
+          width: base.naturalWidth || base.videoWidth || base.width || 0,
+          height: base.naturalHeight || base.videoHeight || base.height || 0
+        };
+      }
+
+      function drawArrow(ctx, annotation) {
+        const headLength = Math.max(12, annotation.lineWidth * 4);
+        const angle = Math.atan2(annotation.y2 - annotation.y1, annotation.x2 - annotation.x1);
+        ctx.strokeStyle = annotation.color;
+        ctx.fillStyle = annotation.color;
+        ctx.lineWidth = annotation.lineWidth;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(annotation.x1, annotation.y1);
+        ctx.lineTo(annotation.x2, annotation.y2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(annotation.x2, annotation.y2);
+        ctx.lineTo(
+          annotation.x2 - headLength * Math.cos(angle - Math.PI / 6),
+          annotation.y2 - headLength * Math.sin(angle - Math.PI / 6)
+        );
+        ctx.lineTo(
+          annotation.x2 - headLength * Math.cos(angle + Math.PI / 6),
+          annotation.y2 - headLength * Math.sin(angle + Math.PI / 6)
+        );
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      function drawTextAnnotation(ctx, annotation) {
+        const lines = String(annotation.text || '').split(/\r?\n/).filter(Boolean);
+        if (lines.length === 0) {
+          return;
+        }
+        ctx.fillStyle = annotation.color;
+        ctx.font = `${annotation.fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+        ctx.textBaseline = 'top';
+        lines.forEach((line, index) => {
+          ctx.fillText(line, annotation.x, annotation.y + index * (annotation.fontSize + 6));
+        });
+      }
+
+      function drawAnnotation(ctx, annotation) {
+        if (!annotation) {
+          return;
+        }
+        if (annotation.type === 'rect') {
+          ctx.strokeStyle = annotation.color;
+          ctx.lineWidth = annotation.lineWidth;
+          ctx.lineJoin = 'round';
+          ctx.strokeRect(annotation.x, annotation.y, annotation.width, annotation.height);
+          return;
+        }
+        if (annotation.type === 'arrow') {
+          drawArrow(ctx, annotation);
+          return;
+        }
+        if (annotation.type === 'text') {
+          drawTextAnnotation(ctx, annotation);
+        }
+      }
+
+      function renderAnnotationCanvas() {
+        const canvas = annotationCanvasRef.value;
+        const base = annotationBaseImage.value;
+        if (!canvas || !base) {
+          return;
+        }
+        const { width, height } = getAnnotationCanvasSize();
+        if (!width || !height) {
+          return;
+        }
+        if (canvas.width !== width || canvas.height !== height) {
+          canvas.width = width;
+          canvas.height = height;
+        }
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          return;
+        }
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(base, 0, 0, width, height);
+        annotationAnnotations.value.forEach((item) => drawAnnotation(ctx, item));
+        drawAnnotation(ctx, annotationDraft.value);
+      }
+
+      async function openAnnotationEditorFromFile(file) {
+        if (!isImageFile(file)) {
+          throw new Error('仅支持编辑图片');
+        }
+        const objectUrl = URL.createObjectURL(file);
+        try {
+          const image = await loadImageElement(objectUrl);
+          resetAnnotationEditorState(true);
+          annotationBaseImage.value = image;
+          annotationSourceUrl.value = objectUrl;
+          annotationSourceName.value = file.name || `image-${createTimestampToken()}.png`;
+          showAnnotationModal.value = true;
+          await nextTick();
+          renderAnnotationCanvas();
+        } catch (error) {
+          URL.revokeObjectURL(objectUrl);
+          throw error;
+        }
+      }
+
+      function getAnnotationCanvasPoint(event) {
+        const canvas = annotationCanvasRef.value;
+        if (!canvas) {
+          return null;
+        }
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) {
+          return null;
+        }
+        return {
+          x: (event.clientX - rect.left) * (canvas.width / rect.width),
+          y: (event.clientY - rect.top) * (canvas.height / rect.height)
+        };
+      }
+
+      function buildDraftAnnotation(start, end) {
+        if (!start || !end) {
+          return null;
+        }
+        const lineWidth = 4;
+        if (annotationTool.value === 'rect') {
+          return {
+            type: 'rect',
+            x: Math.min(start.x, end.x),
+            y: Math.min(start.y, end.y),
+            width: Math.abs(end.x - start.x),
+            height: Math.abs(end.y - start.y),
+            color: annotationColor.value,
+            lineWidth
+          };
+        }
+        if (annotationTool.value === 'arrow') {
+          return {
+            type: 'arrow',
+            x1: start.x,
+            y1: start.y,
+            x2: end.x,
+            y2: end.y,
+            color: annotationColor.value,
+            lineWidth
+          };
+        }
+        return null;
+      }
+
+      function isAnnotationTooSmall(annotation) {
+        if (!annotation) {
+          return true;
+        }
+        if (annotation.type === 'rect') {
+          return annotation.width < 8 || annotation.height < 8;
+        }
+        if (annotation.type === 'arrow') {
+          return Math.hypot(annotation.x2 - annotation.x1, annotation.y2 - annotation.y1) < 12;
+        }
+        return false;
+      }
+
+      function addTextAnnotation(point) {
+        const text = window.prompt('输入标注文字');
+        if (!text || !text.trim()) {
+          return;
+        }
+        const { width } = getAnnotationCanvasSize();
+        annotationAnnotations.value = annotationAnnotations.value.concat({
+          type: 'text',
+          x: point.x,
+          y: point.y,
+          text: text.trim(),
+          color: annotationColor.value,
+          fontSize: Math.max(22, Math.round((width || 1000) / 28))
+        });
+        renderAnnotationCanvas();
+      }
+
+      function handleAnnotationPointerDown(event) {
+        if (!annotationHasBaseImage.value) {
+          return;
+        }
+        const point = getAnnotationCanvasPoint(event);
+        if (!point) {
+          return;
+        }
+        if (annotationTool.value === 'text') {
+          addTextAnnotation(point);
+          return;
+        }
+        annotationPointerStart.value = point;
+        annotationDraft.value = buildDraftAnnotation(point, point);
+        annotationDrawing.value = true;
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        renderAnnotationCanvas();
+      }
+
+      function handleAnnotationPointerMove(event) {
+        if (!annotationDrawing.value || !annotationPointerStart.value) {
+          return;
+        }
+        const point = getAnnotationCanvasPoint(event);
+        if (!point) {
+          return;
+        }
+        annotationDraft.value = buildDraftAnnotation(annotationPointerStart.value, point);
+        renderAnnotationCanvas();
+      }
+
+      function handleAnnotationPointerUp(event) {
+        if (!annotationDrawing.value) {
+          return;
+        }
+        event.currentTarget.releasePointerCapture?.(event.pointerId);
+        annotationDrawing.value = false;
+        const finalDraft = annotationDraft.value;
+        annotationPointerStart.value = null;
+        annotationDraft.value = null;
+        if (!isAnnotationTooSmall(finalDraft)) {
+          annotationAnnotations.value = annotationAnnotations.value.concat(finalDraft);
+        }
+        renderAnnotationCanvas();
+      }
+
+      function undoAnnotation() {
+        if (!annotationAnnotations.value.length) {
+          return;
+        }
+        annotationAnnotations.value = annotationAnnotations.value.slice(0, -1);
+        renderAnnotationCanvas();
+      }
+
+      function clearAnnotations() {
+        annotationAnnotations.value = [];
+        annotationDraft.value = null;
+        renderAnnotationCanvas();
+      }
+
+      function canvasToBlob(canvas, type = 'image/png') {
+        return new Promise((resolve, reject) => {
+          canvas.toBlob((blob) => {
+            if (!blob) {
+              reject(new Error('导出图片失败'));
+              return;
+            }
+            resolve(blob);
+          }, type);
+        });
+      }
+
+      async function createAnnotatedImageBlob() {
+        const canvas = annotationCanvasRef.value;
+        if (!canvas) {
+          throw new Error('未找到标注画布');
+        }
+        return canvasToBlob(canvas, 'image/png');
+      }
+
+      function getAnnotatedFileName() {
+        const baseName = annotationSourceName.value || `image-${createTimestampToken()}.png`;
+        return `${baseName.replace(/\.[^.]+$/, '')}-edited.png`;
+      }
+
+      async function copyAnnotatedImage() {
+        if (!(navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof window.ClipboardItem === 'function')) {
+          chatStore.showToast({ type: 'warning', message: '当前浏览器不支持直接复制图片' });
+          return;
+        }
+        try {
+          const blob = await createAnnotatedImageBlob();
+          await navigator.clipboard.write([
+            new window.ClipboardItem({
+              'image/png': blob
+            })
+          ]);
+          chatStore.showToast({ type: 'success', message: '标注图片已复制' });
+        } catch (error) {
+          chatStore.showToast({ type: 'warning', message: error && error.message ? error.message : '复制图片失败' });
+        }
+      }
+
+      async function sendAnnotatedImage() {
+        if (!annotationHasBaseImage.value) {
+          return;
+        }
+        if (getAvailableFileTargets().length === 0) {
+          chatStore.showToast({ type: 'warning', message: '没有可用的接收用户' });
+          return;
+        }
+        try {
+          const blob = await createAnnotatedImageBlob();
+          const file = new File([blob], getAnnotatedFileName(), {
+            type: 'image/png',
+            lastModified: Date.now()
+          });
+          showAnnotationModal.value = false;
+          resetAnnotationEditorState(true);
+          await handleFileUpload(file);
+        } catch (error) {
+          chatStore.showToast({ type: 'error', message: error && error.message ? error.message : '发送标注图片失败' });
+        }
+      }
+
+      async function captureScreenshot() {
+        if (capturingScreenshot.value) {
+          return;
+        }
+        if (!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function')) {
+          chatStore.showToast({ type: 'warning', message: '当前浏览器不支持截图，请使用最新 Chrome / Edge / Safari' });
+          return;
+        }
+        let stream = null;
+        capturingScreenshot.value = true;
+        try {
+          stream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+            audio: false
+          });
+          const video = document.createElement('video');
+          video.srcObject = stream;
+          video.muted = true;
+          video.playsInline = true;
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('截图初始化超时')), 5000);
+            video.onloadedmetadata = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            video.onerror = () => {
+              clearTimeout(timer);
+              reject(new Error('截图初始化失败'));
+            };
+          });
+          try {
+            await video.play();
+          } catch (error) {
+          }
+          const captureCanvas = document.createElement('canvas');
+          captureCanvas.width = video.videoWidth || 1280;
+          captureCanvas.height = video.videoHeight || 720;
+          const ctx = captureCanvas.getContext('2d');
+          if (!ctx) {
+            throw new Error('无法创建截图画布');
+          }
+          ctx.drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height);
+          const blob = await canvasToBlob(captureCanvas, 'image/png');
+          const file = new File([blob], `screenshot-${createTimestampToken()}.png`, {
+            type: 'image/png',
+            lastModified: Date.now()
+          });
+          await openAnnotationEditorFromFile(file);
+        } catch (error) {
+          const name = error && error.name ? error.name : '';
+          if (name === 'NotAllowedError' || name === 'AbortError') {
+            chatStore.showToast({ type: 'info', message: '截图已取消' });
+          } else {
+            chatStore.showToast({ type: 'error', message: error && error.message ? error.message : '截图失败' });
+          }
+        } finally {
+          if (stream) {
+            stream.getTracks().forEach((track) => track.stop());
+          }
+          capturingScreenshot.value = false;
+        }
+      }
+
+      function handleGlobalKeydown(event) {
+        if (!event) {
+          return;
+        }
+        if (event.key === 'Escape' && showAnnotationModal.value) {
+          event.preventDefault();
+          closeAnnotationModal();
+          return;
+        }
+        const key = String(event.key || '').toLowerCase();
+        if ((event.ctrlKey || event.metaKey) && event.shiftKey && key === 's') {
+          event.preventDefault();
+          captureScreenshot();
+        }
+      }
+
       async function manualSpeedTest() {
         if (manualSpeedTesting.value) {
           return;
@@ -1370,6 +1833,15 @@
         shareUrl,
         shareQrDataUrl,
         shareQrLoading,
+        showAnnotationModal,
+        annotationCanvasRef,
+        annotationTool,
+        annotationColor,
+        annotationColorOptions,
+        annotationCanUndo,
+        annotationHasBaseImage,
+        annotationStatusText,
+        capturingScreenshot,
         isWeChatBrowser,
         isQQBrowser,
         isEmbeddedMobileBrowser,
@@ -1417,9 +1889,18 @@
         joinRoom,
         togglePublicRoomManager,
         sendMessage,
+        captureScreenshot,
         handleMessagePaste,
         copyMessage,
         copiedMessageId,
+        handleAnnotationPointerDown,
+        handleAnnotationPointerMove,
+        handleAnnotationPointerUp,
+        undoAnnotation,
+        clearAnnotations,
+        closeAnnotationModal,
+        copyAnnotatedImage,
+        sendAnnotatedImage,
         selectFile,
         handleFileSelect,
         cancelFileTargetSelection,

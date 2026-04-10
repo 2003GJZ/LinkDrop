@@ -6,6 +6,7 @@ room_pwd.json
 # local env files
 .env.local
 .env.*.local
+.tools
 
 # Log files
 npm-debug.log*
