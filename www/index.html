@@ -12,7 +12,7 @@
   <script src="./app/transfer-protocol.js?v=36"></script>
   <script src="./app/transfer-adaptive.js?v=38"></script>
   <script src="./xchatuser.js?v=44"></script>
-  <link rel="stylesheet" href="./style-light.css?v=46">
+  <link rel="stylesheet" href="./style-light.css?v=48">
 </head>
 <body>
   <div id="app">
@@ -275,6 +275,26 @@
                 <button @click="sendAnnotatedImage" class="btn-primary btn-sm" :disabled="!annotationHasBaseImage">发送</button>
               </div>
             </div>
+            <div v-if="annotationTextEditor" class="annotation-text-panel">
+              <div class="annotation-text-panel-label">已选文字位置，输入后按回车放到图片上</div>
+              <div class="annotation-text-panel-row">
+                <textarea
+                  ref="annotationTextInputRef"
+                  v-model="annotationTextValue"
+                  class="annotation-text-editor"
+                  rows="2"
+                  spellcheck="false"
+                  placeholder="输入文字，Shift + Enter 换行"
+                  @input="resizeAnnotationTextEditor"
+                  @keydown="handleAnnotationTextKeydown"
+                  @click.stop
+                  @compositionstart="handleAnnotationTextCompositionStart"
+                  @compositionend="handleAnnotationTextCompositionEnd"
+                ></textarea>
+                <button @click="cancelAnnotationText" class="btn-secondary btn-sm">取消文字</button>
+                <button @click="commitAnnotationText" class="btn-primary btn-sm" :disabled="!annotationTextValue.trim()">放置文字</button>
+              </div>
+            </div>
             <div ref="annotationCanvasWrapRef" class="annotation-canvas-wrap">
               <div class="annotation-stage" :style="annotationStageStyle">
                 <canvas
@@ -286,23 +306,11 @@
                   @pointerup="handleAnnotationPointerUp"
                   @pointercancel="handleAnnotationPointerUp"
                 ></canvas>
-                <textarea
+                <div
                   v-if="annotationTextEditor"
-                  ref="annotationTextInputRef"
-                  v-model="annotationTextValue"
-                  class="annotation-text-editor"
-                  rows="1"
-                  spellcheck="false"
-                  placeholder="输入文字"
-                  :style="annotationTextEditorStyle"
-                  @input="resizeAnnotationTextEditor"
-                  @keydown="handleAnnotationTextKeydown"
-                  @click.stop
-                  @pointerdown.stop
-                  @compositionstart="handleAnnotationTextCompositionStart"
-                  @compositionend="handleAnnotationTextCompositionEnd"
-                  @blur="commitAnnotationText"
-                ></textarea>
+                  class="annotation-text-anchor"
+                  :style="annotationTextAnchorStyle"
+                ></div>
               </div>
             </div>
           </div>
@@ -507,6 +515,6 @@
   <script src="./app/peer-state.js?v=35"></script>
   <script src="./app/network-health.js?v=35"></script>
   <script src="./app/stores.js?v=38"></script>
-  <script src="./app/main.js?v=46"></script>
+  <script src="./app/main.js?v=48"></script>
 </body>
 </html>

@@ -177,6 +177,7 @@
         if (!editor) {
           return {};
         }
+        const size = getAnnotationCanvasSize();
         const fontSize = Math.max(16, Math.round(editor.fontSize * annotationZoom.value));
         return {
           left: `${Math.round(editor.x * annotationZoom.value)}px`,
@@ -184,7 +185,19 @@
           color: editor.color,
           fontSize: `${fontSize}px`,
           lineHeight: '1.35',
-          minWidth: `${Math.max(88, Math.round(120 * annotationZoom.value))}px`
+          minWidth: `${Math.max(140, Math.round(180 * annotationZoom.value))}px`,
+          maxWidth: `${Math.max(220, Math.round((size.width || 1000) * annotationZoom.value * 0.5))}px`
+        };
+      });
+      const annotationTextAnchorStyle = computed(() => {
+        const editor = annotationTextEditor.value;
+        if (!editor) {
+          return {};
+        }
+        return {
+          left: `${Math.round(editor.x * annotationZoom.value)}px`,
+          top: `${Math.round(editor.y * annotationZoom.value)}px`,
+          borderColor: editor.color
         };
       });
       const isWeChatBrowser = computed(() => /micromessenger/i.test(navigator.userAgent || ''));
@@ -353,6 +366,12 @@
           showNetworkPanel.value = false;
         }
       }, { immediate: true });
+
+      watch(annotationTool, (tool) => {
+        if (tool !== 'text' && annotationTextEditor.value) {
+          commitAnnotationText();
+        }
+      });
 
       watch(() => appStore.showAdvancedModal, (visible) => {
         if (visible) {
@@ -2024,6 +2043,7 @@
         annotationStageStyle,
         annotationCanvasStyle,
         annotationTextEditor,
+        annotationTextAnchorStyle,
         annotationTextValue,
         annotationTextEditorStyle,
         capturingScreenshot,
@@ -2092,6 +2112,7 @@
         copyAnnotatedImage,
         sendAnnotatedImage,
         commitAnnotationText,
+        cancelAnnotationText,
         zoomAnnotationIn,
         zoomAnnotationOut,
         resetAnnotationZoom,
